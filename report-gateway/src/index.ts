@@ -1,0 +1,369 @@
+/**
+ * AdSkip Pro 免费无感错误收集网关（Cloudflare Workers + D1 + 可选同步 GitHub Issues）
+ *
+ * 特性：
+ * 1. 原生写入 Cloudflare D1 (SQLite)，零外部依赖、永久免费大额度；
+ * 2. 同类 (kind, packageName, ruleId) 自动聚合计数（hit_count）与更新最新样本，不刷屏；
+ * 3. 自带极简 Web 排查看板（GET /?key=<ADMIN_KEY>），支持按类型/App 筛选和标记已解决；
+ * 4. 可选同步 GitHub Issues（只要配置了 GITHUB_TOKEN + GITHUB_OWNER + GITHUB_REPO 自动同步创建/追加评论）。
+ */
+
+export interface Env {
+  DB?: D1Database;
+  REPORT_SECRET?: string;
+  ADMIN_KEY?: string;
+  GITHUB_OWNER?: string;
+  GITHUB_REPO?: string;
+  GITHUB_TOKEN?: string;
+}
+
+interface ReportPayload {
+  kind: "false-positive" | "action-failed" | "missed-ad";
+  title: string;
+  packageName: string;
+  moduleId?: string;
+  ruleId?: string;
+  body: string;
+  labels?: string[];
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders() });
+    }
+    const url = new URL(request.url);
+
+    if (url.pathname === "/health") {
+      return json(
+        {
+          ok: true,
+          d1: Boolean(env.DB),
+          githubSync: Boolean(env.GITHUB_TOKEN && env.GITHUB_OWNER && env.GITHUB_REPO),
+        },
+        200,
+      );
+    }
+
+    // 管理看板 HTML & JSON 查询（需带 ?key=<ADMIN_KEY 或 REPORT_SECRET>）
+    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/api/reports")) {
+      const adminSecret = (env.ADMIN_KEY || env.REPORT_SECRET || "").trim();
+      const providedKey = (url.searchParams.get("key") || request.headers.get("X-Admin-Key") || "").trim();
+      if (adminSecret && providedKey !== adminSecret) {
+        return new Response("Unauthorized: append ?key=<your-key> to view dashboard.", { status: 401 });
+      }
+      if (!env.DB) {
+        return json({ error: "D1 database binding (DB) not configured" }, 500);
+      }
+      await ensureSchema(env.DB);
+      const kind = url.searchParams.get("kind") || "";
+      const pkg = url.searchParams.get("pkg") || "";
+      const rows = await queryReports(env.DB, kind, pkg);
+      if (url.pathname === "/api/reports") {
+        return json({ count: rows.length, items: rows }, 200);
+      }
+      return new Response(renderDashboardHtml(rows, providedKey, kind, pkg), {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+
+    // 标记某条上报为已解决
+    if (request.method === "POST" && url.pathname === "/api/resolve") {
+      const adminSecret = (env.ADMIN_KEY || env.REPORT_SECRET || "").trim();
+      const providedKey = (url.searchParams.get("key") || request.headers.get("X-Admin-Key") || "").trim();
+      if (adminSecret && providedKey !== adminSecret) {
+        return json({ error: "Unauthorized" }, 401);
+      }
+      if (!env.DB) return json({ error: "No DB" }, 500);
+      const body: any = await request.json().catch(() => ({}));
+      const id = Number(body.id || 0);
+      const resolved = body.resolved ? 1 : 0;
+      if (id > 0) {
+        await env.DB.prepare("UPDATE reports SET resolved = ? WHERE id = ?").bind(resolved, id).run();
+      }
+      return json({ ok: true }, 200);
+    }
+
+    // 客户端上报入口
+    if (request.method !== "POST" || (url.pathname !== "/report" && url.pathname !== "/")) {
+      return json({ error: "Not Found" }, 404);
+    }
+
+    if (env.REPORT_SECRET && env.REPORT_SECRET.trim().length > 0) {
+      const provided = request.headers.get("X-Report-Key")?.trim() ?? "";
+      if (provided !== env.REPORT_SECRET.trim()) {
+        return json({ error: "Invalid X-Report-Key" }, 401);
+      }
+    }
+
+    const rawText = await request.text();
+    if (rawText.length > 64 * 1024) {
+      return json({ error: "Payload too large (max 64KB)" }, 413);
+    }
+
+    let payload: ReportPayload;
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      return json({ error: "Invalid JSON" }, 400);
+    }
+
+    if (!payload.title || !payload.body || !payload.packageName) {
+      return json({ error: "Missing required fields: title, body, packageName" }, 400);
+    }
+
+    const safeKind: ReportPayload["kind"] =
+      payload.kind === "false-positive" || payload.kind === "action-failed"
+        ? payload.kind
+        : "missed-ad";
+    const safePkg = String(payload.packageName).slice(0, 100);
+    const safeMod = String(payload.moduleId || "UNKNOWN").slice(0, 48);
+    const safeRule = String(payload.ruleId || "unknown").slice(0, 64);
+    const safeTitle = String(payload.title).slice(0, 160);
+    const safeBody = String(payload.body).slice(0, 32 * 1024);
+    const dedupKey = `${safeKind}|${safePkg}|${safeRule}`;
+    const now = Date.now();
+
+    let reportId: number | null = null;
+    let deduplicated = false;
+    let issueUrl = "";
+    let issueNumber: number | null = null;
+
+    // 1) 写入 Cloudflare D1（按 dedup_key 自动归并聚合）
+    if (env.DB) {
+      await ensureSchema(env.DB);
+      const existing: any = await env.DB.prepare(
+        "SELECT id, hit_count, github_issue_number, github_issue_url FROM reports WHERE dedup_key = ? AND resolved = 0 LIMIT 1",
+      )
+        .bind(dedupKey)
+        .first();
+
+      if (existing && safeRule !== "connectivity_check") {
+        reportId = Number(existing.id);
+        deduplicated = true;
+        issueNumber = existing.github_issue_number ? Number(existing.github_issue_number) : null;
+        issueUrl = existing.github_issue_url || "";
+        await env.DB.prepare(
+          "UPDATE reports SET hit_count = hit_count + 1, latest_body = ?, updated_at = ? WHERE id = ?",
+        )
+          .bind(safeBody, now, reportId)
+          .run();
+      } else {
+        const res = await env.DB.prepare(
+          `INSERT INTO reports (dedup_key, kind, package_name, module_id, rule_id, title, latest_body, hit_count, resolved, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+        )
+          .bind(dedupKey, safeKind, safePkg, safeMod, safeRule, safeTitle, safeBody, now, now)
+          .run();
+        reportId = Number(res.meta?.last_row_id || 0);
+      }
+    }
+
+    // 2) 若已配置 GitHub Token，可选同步到 GitHub Issues
+    if (env.GITHUB_TOKEN && env.GITHUB_OWNER && env.GITHUB_REPO) {
+      const ghRes = await syncToGitHub(env, {
+        kind: safeKind,
+        title: safeTitle,
+        packageName: safePkg,
+        ruleId: safeRule,
+        body: safeBody,
+        labels: payload.labels ?? [safeKind, `pkg:${safePkg}`],
+        existingIssueNumber: issueNumber,
+      });
+      if (ghRes) {
+        issueNumber = ghRes.number;
+        issueUrl = ghRes.html_url;
+        if (env.DB && reportId) {
+          await env.DB.prepare("UPDATE reports SET github_issue_number = ?, github_issue_url = ? WHERE id = ?")
+            .bind(issueNumber, issueUrl, reportId)
+            .run();
+        }
+      }
+    }
+
+    return json(
+      {
+        ok: true,
+        reportId,
+        issueNumber: issueNumber ?? reportId,
+        issueUrl: issueUrl || `${url.origin}/`,
+        deduplicated,
+      },
+      deduplicated ? 200 : 201,
+    );
+  },
+};
+
+async function ensureSchema(db: D1Database): Promise<void> {
+  await db.exec(
+    `CREATE TABLE IF NOT EXISTS reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dedup_key TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      package_name TEXT NOT NULL,
+      module_id TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      latest_body TEXT NOT NULL,
+      hit_count INTEGER NOT NULL DEFAULT 1,
+      resolved INTEGER NOT NULL DEFAULT 0,
+      github_issue_number INTEGER,
+      github_issue_url TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_reports_dedup ON reports(dedup_key, resolved);
+    CREATE INDEX IF NOT EXISTS idx_reports_updated ON reports(updated_at DESC);`,
+  );
+}
+
+async function queryReports(db: D1Database, kind: string, pkg: string): Promise<any[]> {
+  let sql = "SELECT * FROM reports WHERE 1=1";
+  const binds: any[] = [];
+  if (kind) {
+    sql += " AND kind = ?";
+    binds.push(kind);
+  }
+  if (pkg) {
+    sql += " AND package_name LIKE ?";
+    binds.push(`%${pkg}%`);
+  }
+  sql += " ORDER BY resolved ASC, updated_at DESC LIMIT 100";
+  const res = await db.prepare(sql).bind(...binds).all();
+  return res.results || [];
+}
+
+async function syncToGitHub(
+  env: Env,
+  info: {
+    kind: string;
+    title: string;
+    packageName: string;
+    ruleId: string;
+    body: string;
+    labels: string[];
+    existingIssueNumber: number | null;
+  },
+): Promise<{ number: number; html_url: string } | null> {
+  const headers = {
+    Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+    Accept: "application/vnd.github+json",
+    "User-Agent": "adskip-report-gateway/1.1",
+    "Content-Type": "application/json",
+  };
+  const dedupTag = `<!-- adskip-dedup:${info.kind}|${info.packageName}|${info.ruleId} -->`;
+  const fullBody = `${info.body}\n\n${dedupTag}`;
+  const labels = Array.from(new Set(info.labels.map((s) => String(s).slice(0, 50)).filter(Boolean))).slice(0, 6);
+
+  try {
+    if (info.existingIssueNumber) {
+      const cRes = await fetch(
+        `https://api.github.com/repos/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/issues/${info.existingIssueNumber}/comments`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ body: `### 新增同类上报归并\n\n${fullBody}` }),
+        },
+      );
+      if (cRes.ok) {
+        return {
+          number: info.existingIssueNumber,
+          html_url: `https://github.com/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/issues/${info.existingIssueNumber}`,
+        };
+      }
+    }
+    const res = await fetch(`https://api.github.com/repos/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/issues`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: info.title, body: fullBody, labels }),
+    });
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    return { number: data.number, html_url: data.html_url };
+  } catch {
+    return null;
+  }
+}
+
+function escapeHtml(s: string): string {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderDashboardHtml(rows: any[], key: string, kind: string, pkg: string): string {
+  const cards = rows
+    .map((r) => {
+      const badgeColor =
+        r.kind === "action-failed" ? "#d32f2f" : r.kind === "false-positive" ? "#ed6c02" : "#1565c0";
+      const timeStr = new Date(Number(r.updated_at)).toISOString().replace("T", " ").slice(0, 19);
+      return `<div class="card ${r.resolved ? "resolved" : ""}">
+        <div class="row">
+          <span class="badge" style="background:${badgeColor}">${escapeHtml(r.kind)}</span>
+          <strong>${escapeHtml(r.title)}</strong>
+          <span class="meta">命中 ${r.hit_count} 次 · ${timeStr} UTC</span>
+        </div>
+        <div class="meta">pkg: <code>${escapeHtml(r.package_name)}</code> · rule: <code>${escapeHtml(r.module_id)}/${escapeHtml(r.rule_id)}</code>
+          ${r.github_issue_url ? ` · <a href="${escapeHtml(r.github_issue_url)}" target="_blank">GitHub #${r.github_issue_number}</a>` : ""}
+          · <button onclick="toggleResolve(${r.id}, ${r.resolved ? 0 : 1})">${r.resolved ? "重新打开" : "标记已解决"}</button>
+        </div>
+        <details><summary>查看脱敏诊断详情</summary><pre>${escapeHtml(r.latest_body)}</pre></details>
+      </div>`;
+    })
+    .join("\n");
+
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>净跃 AdSkip Pro 错误收集看板</title>
+<style>
+  body{font-family:system-ui,-apple-system,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;background:#f7f8fa;color:#222}
+  h1{font-size:20px;margin-bottom:12px}
+  .bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  .bar a,.bar input,.bar button{padding:6px 10px;border-radius:6px;border:1px solid #d0d7de;background:#fff;text-decoration:none;color:#222;font-size:13px}
+  .card{background:#fff;border:1px solid #e1e4e8;border-radius:10px;padding:12px 14px;margin-bottom:10px}
+  .card.resolved{opacity:0.55}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+  .badge{color:#fff;font-size:12px;padding:2px 8px;border-radius:999px}
+  .meta{font-size:12px;color:#57606a}
+  pre{background:#f6f8fa;padding:10px;border-radius:6px;overflow:auto;font-size:12px;white-space:pre-wrap}
+  button{cursor:pointer}
+</style></head><body>
+<h1>净跃 AdSkip Pro · 问题收集看板 (${rows.length})</h1>
+<div class="bar">
+  <a href="/?key=${encodeURIComponent(key)}">全部</a>
+  <a href="/?key=${encodeURIComponent(key)}&kind=action-failed">操作未成功</a>
+  <a href="/?key=${encodeURIComponent(key)}&kind=false-positive">误识别</a>
+  <a href="/?key=${encodeURIComponent(key)}&kind=missed-ad">漏识别</a>
+  <form method="GET" style="display:flex;gap:6px">
+    <input type="hidden" name="key" value="${escapeHtml(key)}">
+    <input type="hidden" name="kind" value="${escapeHtml(kind)}">
+    <input name="pkg" placeholder="按包名筛选..." value="${escapeHtml(pkg)}">
+    <button type="submit">筛选</button>
+  </form>
+</div>
+${cards || "<p class='meta'>暂无上报记录。</p>"}
+<script>
+async function toggleResolve(id, resolved){
+  await fetch('/api/resolve?key=${encodeURIComponent(key)}', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,resolved})});
+  location.reload();
+}
+</script></body></html>`;
+}
+
+function corsHeaders(): HeadersInit {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-Report-Key, X-Admin-Key",
+  };
+}
+
+function json(data: unknown, status: number): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders() },
+  });
+}
