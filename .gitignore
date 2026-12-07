@@ -1,0 +1,10 @@
+.gradle/
+.idea/
+build/
+app/build/
+local.properties
+keystore/
+*.jks
+*.keystore
+report-gateway/node_modules/
+report-gateway/.wrangler/

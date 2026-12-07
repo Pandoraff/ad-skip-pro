@@ -1,0 +1,44 @@
+name: Android CI & Release Build
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Run JVM Unit Tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Assemble APK (with built-in report gateway from Secrets)
+        env:
+          ADSKIP_REPORT_URL: ${{ secrets.ADSKIP_REPORT_URL }}
+          ADSKIP_REPORT_KEY: ${{ secrets.ADSKIP_REPORT_KEY }}
+        run: gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ad-skip-pro-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
