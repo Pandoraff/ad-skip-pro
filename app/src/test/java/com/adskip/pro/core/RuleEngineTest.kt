@@ -1,0 +1,299 @@
+package com.adskip.pro.core
+
+import com.adskip.pro.core.detect.DetectionEngine
+import com.adskip.pro.core.model.ActionKind
+import com.adskip.pro.core.model.AppPolicy
+import com.adskip.pro.core.model.AppPolicyMode
+import com.adskip.pro.core.model.BoundsRect
+import com.adskip.pro.core.model.NodeSignature
+import com.adskip.pro.core.model.SnapshotNode
+import com.adskip.pro.core.model.SuppressionRule
+import com.adskip.pro.core.model.UiSnapshot
+import com.adskip.pro.core.policy.AppPolicyRouter
+import com.adskip.pro.core.policy.RulePresets
+import com.adskip.pro.core.policy.SuppressionMatcher
+import com.adskip.pro.core.rules.M1GenericSkipModule
+import com.adskip.pro.core.rules.M2SdkAllianceModule
+import com.adskip.pro.core.rules.M3TwistPopupModule
+import com.adskip.pro.core.rules.M4ContextCloseModule
+import com.adskip.pro.core.rules.M5BytedanceDramaModule
+import com.adskip.pro.core.rules.ModuleIds
+import com.adskip.pro.core.rules.RuleRegistry
+import com.adskip.pro.core.rules.SafetyGuards
+import com.adskip.pro.report.Desensitizer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RuleEngineTest {
+
+    private fun createEngine(policies: List<AppPolicy> = RulePresets.defaultSeedPolicies(1_000L)): DetectionEngine {
+        val router = AppPolicyRouter(RuleRegistry.createAllModules(), selfPackageName = "com.adskip.pro")
+        router.updatePolicies(policies)
+        return DetectionEngine(router = router, suppressionMatcher = SuppressionMatcher())
+    }
+
+    private fun makeSnapshot(
+        pkg: String,
+        nodes: List<SnapshotNode>,
+        screenW: Int = 1260,
+        screenH: Int = 2800,
+        hasVideoSurface: Boolean = false,
+        hasTextureView: Boolean = false,
+        hasScrollable: Boolean = false,
+    ): UiSnapshot {
+        val pageText = nodes.filter { it.isVisibleToUser }.joinToString(" ") { it.combinedLabel }.trim()
+        val compact = pageText.replace(Regex("\\s+"), "")
+        val hasCd = SafetyGuards.hasCountdown(pageText, compact)
+        return UiSnapshot(
+            packageName = pkg,
+            activityName = "TestActivity",
+            screenWidth = screenW,
+            screenHeight = screenH,
+            density = 3f,
+            timestampMs = 10_000L,
+            nodes = nodes,
+            totalVisitedNodes = nodes.size,
+            hasVideoSurface = hasVideoSurface,
+            hasTextureView = hasTextureView,
+            hasScrollableContent = hasScrollable,
+            hasWebView = false,
+            pageText = pageText,
+            compactPageText = compact,
+            adContext = SafetyGuards.hasAdContext(pageText, compact, nodes),
+            hasCountdown = hasCd,
+            remainingCountdownSec = if (hasCd) SafetyGuards.remainingCountdownSeconds(pageText, compact) else null,
+            hasSwipeLock = SafetyGuards.hasSwipeLock(pageText, compact),
+            hasUpcomingAd = SafetyGuards.hasUpcomingAd(pageText, compact),
+            hasPlaybackControls = SafetyGuards.hasPlaybackControls(pageText, compact),
+        )
+    }
+
+    private fun node(
+        idx: Int = 0,
+        pkg: String = "com.example.app",
+        cls: String = "android.widget.TextView",
+        id: String = "",
+        text: String = "",
+        desc: String = "",
+        bounds: BoundsRect = BoundsRect(950, 120, 1180, 200),
+        clickable: Boolean = true,
+        editable: Boolean = false,
+    ) = SnapshotNode(
+        index = idx,
+        parentIndex = -1,
+        packageName = pkg,
+        className = cls,
+        fullViewId = if (id.isEmpty()) "" else "$pkg:id/$id",
+        viewId = id,
+        text = text,
+        contentDesc = desc,
+        bounds = bounds,
+        isClickable = clickable,
+        isVisibleToUser = true,
+        isScrollable = false,
+        isEditable = editable,
+    )
+
+    @Test
+    fun bypassWhitelistAndSystemProtectionSkipImmediately() {
+        val engine = createEngine()
+        val wxSnap = makeSnapshot("com.tencent.mm", listOf(node(pkg = "com.tencent.mm", text = "跳过广告")))
+        val wxRes = engine.evaluate(wxSnap, now = 10_000L)
+        assertEquals(AppPolicyMode.BYPASS, wxRes.routeMode)
+        assertNull(wxRes.decision)
+
+        val sysSnap = makeSnapshot("com.bbk.launcher2", listOf(node(pkg = "com.bbk.launcher2", text = "跳过广告")))
+        val sysRes = engine.evaluate(sysSnap, now = 10_000L)
+        assertEquals(AppPolicyMode.BYPASS, sysRes.routeMode)
+        assertNull(sysRes.decision)
+    }
+
+    @Test
+    fun dedicatedRouteSupportsBothHongguoDramaAndManjuEqually() {
+        val engine = createEngine()
+
+        val route = engine.router.resolve("com.kylin.read")
+        assertEquals(AppPolicyMode.DEDICATED, route.mode)
+        assertTrue(route.visionEnabled)
+        assertTrue(route.modules.any { it.moduleId == ModuleIds.BYTEDANCE_DRAMA })
+
+        val manjuAd = makeSnapshot(
+            pkg = "com.kylin.read",
+            nodes = listOf(node(pkg = "com.kylin.read", text = "上滑继续看漫剧")),
+        )
+        val out = engine.evaluate(manjuAd, now = 10_000L)
+        assertNotNull(out.decision)
+        assertEquals(ActionKind.SWIPE_UP, out.decision?.actionKind)
+        assertEquals(M5BytedanceDramaModule.RULE_SWIPE_HINT, out.decision?.ruleId)
+
+        val playback = makeSnapshot(
+            pkg = "com.kylin.read",
+            nodes = listOf(
+                node(0, pkg = "com.kylin.read", text = "第12集"),
+                node(1, pkg = "com.kylin.read", text = "倍速"),
+                node(2, pkg = "com.kylin.read", text = "立即领取"),
+            ),
+        )
+        val playOut = engine.evaluate(playback, now = 20_000L)
+        assertNull(playOut.decision)
+    }
+
+    @Test
+    fun genericRouteSkipsHeavyVisionAndMatchesSplashAndSdkAndTwist() {
+        val engine = createEngine()
+
+        val route = engine.router.resolve("com.some.news")
+        assertEquals(AppPolicyMode.DEFAULT_GENERIC, route.mode)
+        assertFalse(route.visionEnabled)
+
+        val notAd = makeSnapshot("com.some.news", listOf(node(pkg = "com.some.news", text = "跳过片头")))
+        assertNull(engine.evaluate(notAd, now = 10_000L).decision)
+
+        val splash = makeSnapshot("com.some.news", listOf(node(pkg = "com.some.news", text = "跳过 5s")))
+        val splashRes = engine.evaluate(splash, now = 10_000L)
+        assertEquals(M1GenericSkipModule.RULE_SHORT_SKIP, splashRes.decision?.ruleId)
+
+        val sdkSnap = makeSnapshot("com.other.app", listOf(node(pkg = "com.other.app", id = "ksad_splash_skip_tv", text = "")))
+        val sdkRes = engine.evaluate(sdkSnap, now = 20_000L)
+        assertEquals(M2SdkAllianceModule.RULE_SDK_SKIP_CLOSE_ID, sdkRes.decision?.ruleId)
+
+        val twistSnap = makeSnapshot(
+            "com.twist.app",
+            listOf(
+                node(
+                    pkg = "com.twist.app",
+                    id = "beizi_twist_root",
+                    text = "扭一扭跳转详情",
+                    bounds = BoundsRect(100, 400, 1100, 1600),
+                ),
+            ),
+        )
+        val twistRes = engine.evaluate(twistSnap, now = 30_000L)
+        assertEquals(M3TwistPopupModule.RULE_TWIST_TOP_RIGHT, twistRes.decision?.ruleId)
+        assertEquals(ActionKind.TAP_COORDS, twistRes.decision?.actionKind)
+    }
+
+    @Test
+    fun suppressionRuleInterceptsFalsePositivePreciselyWithoutAffectingOtherAds() {
+        val engine = createEngine()
+
+        val btn = node(pkg = "com.demo.app", id = "custom_btn", text = "跳过 3s", bounds = BoundsRect(950, 120, 1180, 200))
+        val snap1 = makeSnapshot("com.demo.app", listOf(btn))
+        val first = engine.evaluate(snap1, now = 10_000L)
+        assertNotNull(first.decision)
+
+        val sig = first.decision!!.signature
+        assertEquals("跳过 #s", sig.normalizedText)
+        engine.suppressionMatcher.updateRules(
+            listOf(
+                SuppressionRule(
+                    id = 42L,
+                    packageName = sig.packageName,
+                    moduleId = sig.moduleId,
+                    ruleId = sig.ruleId,
+                    viewId = sig.viewId,
+                    normalizedText = sig.normalizedText,
+                    quantizedBounds = sig.quantizedBounds,
+                    note = "误点测试按钮",
+                ),
+            ),
+        )
+
+        val snap2 = makeSnapshot("com.demo.app", listOf(btn.copy(text = "跳过 2s")))
+        val second = engine.evaluate(snap2, now = 20_000L)
+        assertNull(second.decision)
+        assertEquals(42L, second.suppressedByRuleId)
+
+        val realAdBtn = node(pkg = "com.demo.app", id = "tt_splash_skip", text = "跳过广告", bounds = BoundsRect(900, 80, 1100, 150))
+        val snap3 = makeSnapshot("com.demo.app", listOf(realAdBtn))
+        val third = engine.evaluate(snap3, now = 30_000L)
+        assertNotNull(third.decision)
+    }
+
+    @Test
+    fun contextCloseRequiresAdContextAndPreventsHandsOffAndDangerousClicks() {
+        val engine = createEngine()
+
+        val normalClose = makeSnapshot("com.normal.app", listOf(node(pkg = "com.normal.app", text = "关闭")))
+        assertNull(engine.evaluate(normalClose, now = 10_000L).decision)
+
+        val adWithClose = makeSnapshot(
+            "com.normal.app",
+            listOf(
+                node(0, pkg = "com.normal.app", text = "广告", bounds = BoundsRect(40, 120, 140, 180)),
+                node(1, pkg = "com.normal.app", text = "立即下载跳过", bounds = BoundsRect(200, 2000, 900, 2150)),
+                node(2, pkg = "com.normal.app", text = "×", bounds = BoundsRect(1120, 120, 1200, 200)),
+            ),
+        )
+        val res = engine.evaluate(adWithClose, now = 20_000L)
+        assertEquals(M4ContextCloseModule.RULE_CORNER_CLOSE, res.decision?.ruleId)
+        assertEquals(2, res.decision?.targetNodeIndex)
+    }
+
+    @Test
+    fun desensitizerStripsSensitivePatternsAndLongTexts() {
+        assertEquals("联系 <phone>", Desensitizer.sanitizeShortText("联系 13812345678"))
+        assertEquals("邮箱 <email>", Desensitizer.sanitizeShortText("邮箱 test@example.com"))
+        assertTrue(Desensitizer.sanitizeShortText("这是一段很长的聊天记录或隐私正文内容，不应该被原样上传到公网平台").startsWith("<text len="))
+
+        val snap = makeSnapshot(
+            "com.kylin.read",
+            listOf(
+                node(0, pkg = "com.kylin.read", cls = "android.widget.EditText", text = "mySecretPassword", editable = true),
+                node(1, pkg = "com.kylin.read", text = "跳过 5s"),
+            ),
+        )
+        val summary = Desensitizer.buildDesensitizedTreeSummary(snap)
+        assertFalse(summary.contains("mySecretPassword"))
+        assertTrue(summary.contains("<editable>"))
+        assertTrue(summary.contains("跳过 5s"))
+    }
+
+    @Test
+    fun actionFailedReportContainsFailureDetailAndDesensitizedFingerprint() {
+        val sig = NodeSignature(
+            packageName = "com.kylin.read",
+            activityName = "ShortSeriesActivity",
+            moduleId = ModuleIds.BYTEDANCE_DRAMA,
+            ruleId = M5BytedanceDramaModule.RULE_SWIPE_HINT,
+            viewId = "swipe_hint_tv",
+            className = "TextView",
+            normalizedText = "上滑继续看漫剧",
+            quantizedBounds = "20,85,80,95",
+        )
+        val rec = com.adskip.pro.core.model.SkipHistoryRecord(
+            id = 7L,
+            timestamp = 100_000L,
+            packageName = "com.kylin.read",
+            appName = "红果免费漫剧",
+            targetAppVersion = "7.4.0",
+            activityName = "ShortSeriesActivity",
+            moduleId = ModuleIds.BYTEDANCE_DRAMA,
+            ruleId = M5BytedanceDramaModule.RULE_SWIPE_HINT,
+            matchReason = "上滑提示: 上滑继续看漫剧",
+            actionType = "GESTURE_SWIPE_UP",
+            actionCoords = "swipe(650,2184->642,560)",
+            signature = sig,
+            contextSummary = "nodes=32/64 textLen=12",
+            execOutcome = com.adskip.pro.core.model.ExecutionOutcome.INEFFECTIVE,
+            failureDetail = "重复命中第 3 次仍未离开广告页",
+        )
+        val md = Desensitizer.buildActionFailedMarkdown(
+            record = rec,
+            userCategory = "已划动但仍卡在广告页",
+            userNote = "联系 13800138000 测试",
+            appVersion = "1.0.1",
+            deviceInfo = "vivo V2338A",
+            autoReported = true,
+        )
+        assertTrue(md.contains("INEFFECTIVE"))
+        assertTrue(md.contains("重复命中第 3 次仍未离开广告页"))
+        assertTrue(md.contains("系统自动无感诊断"))
+        assertFalse(md.contains("13800138000"))
+        assertTrue(md.contains("<phone>"))
+    }
+}
