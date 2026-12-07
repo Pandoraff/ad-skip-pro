@@ -1,0 +1,7 @@
+name = "adskip-report-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+GITHUB_OWNER = "Pandoraff"
+GITHUB_REPO = "ad-skip-pro"

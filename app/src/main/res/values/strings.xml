@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">净跃 AdSkip Pro</string>
+    <string name="accessibility_service_label">净跃广告跳过服务</string>
+    <string name="accessibility_service_description">模块化识别并自动跳过开屏广告、弹窗广告及红果短剧/漫剧插播广告，支持黑白名单、7天历史回溯与误识别一键放行。</string>
+</resources>
