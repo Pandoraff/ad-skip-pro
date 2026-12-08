@@ -31,6 +31,7 @@ object ActionExecutor {
         decision: MatchDecision,
         capturedTree: CapturedTree,
         preferGestureTap: Boolean = false,
+        onGestureResult: ((completed: Boolean) -> Unit)? = null,
     ): ActionExecutionResult {
         val snap = capturedTree.snapshot
         return when (decision.actionKind) {
@@ -62,7 +63,7 @@ object ActionExecutor {
                             coordsDesc = "(${x.toInt()}, ${y.toInt()})",
                             failureDetail = "action_click_failed_and_bounds_too_large(${node.bounds})",
                         )
-                        dispatchTap(service, x, y) -> ActionExecutionResult(
+                        dispatchTap(service, x, y, onGestureResult) -> ActionExecutionResult(
                             success = true,
                             actualActionType = if (preferGestureTap) "GESTURE_TAP_ESCALATED" else "GESTURE_TAP",
                             coordsDesc = "(${x.toInt()}, ${y.toInt()})",
@@ -144,10 +145,36 @@ object ActionExecutor {
         return false
     }
 
-    fun dispatchTap(service: AccessibilityService, x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
-        return service.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    fun dispatchTap(
+        service: AccessibilityService,
+        x: Float,
+        y: Float,
+        onResult: ((completed: Boolean) -> Unit)? = null,
+    ): Boolean {
+        // 拟人微偏移点击（85ms + 1.5px 微位移），避免广告 SDK 过滤 0 位移极短合成点击
+        val jx = Random.nextInt(-3, 4)
+        val jy = Random.nextInt(-3, 4)
+        val sx = (x + jx).coerceAtLeast(1f)
+        val sy = (y + jy).coerceAtLeast(1f)
+        val path = Path().apply {
+            moveTo(sx, sy)
+            lineTo(sx + 1.5f, sy + 1.5f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 85L)
+        val callback = if (onResult != null) {
+            object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    onResult(true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    onResult(false)
+                }
+            }
+        } else {
+            null
+        }
+        return service.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), callback, null)
     }
 
     fun dispatchSwipe(

@@ -51,6 +51,14 @@ class AdSkipAccessibilityService : AccessibilityService() {
     private var lastTrackedRuleId: String = ""
     private var lastTrackedAtMs: Long = 0L
     private var lastTrackedRepeatCount: Int = 0
+    @Volatile
+    private var lastGestureCancelled: Boolean = false
+
+    /** 记录已知会吞掉 ACTION_CLICK 的 (pkg|ruleId)，后续首次命中直接走真实触摸手势，不浪费开屏冷却时间 */
+    private val gesturePreferredRules = mutableSetOf(
+        "com.tencent.qqlive|m1_short_skip_word",
+        "com.tencent.qqlive|m1_explicit_ad_close",
+    )
 
     private val rescanRunnable = Runnable { runScan(fromSchedule = true) }
 
@@ -195,8 +203,27 @@ class AdSkipAccessibilityService : AccessibilityService() {
                     lastTrackedRuleId == decision.ruleId &&
                     (wallNow - lastTrackedAtMs) in 500L..6_000L
 
-                // 同规则短时间重复命中说明上次 ACTION_CLICK 被广告 SDK 吞掉，自动升级为真实触摸手势 GESTURE_TAP
-                val exec = ActionExecutor.execute(this, decision, captured, preferGestureTap = isSameRuleRetry)
+                val ruleKey = "$activePkg|${decision.ruleId}"
+                if (isSameRuleRetry) {
+                    gesturePreferredRules.add(ruleKey)
+                }
+                val preferGesture = isSameRuleRetry || ruleKey in gesturePreferredRules
+                val prevGestureCancelled = lastGestureCancelled
+                lastGestureCancelled = false
+
+                // 同规则重复命中或已知吞 ACTION_CLICK 的开屏 App，直接走拟人真实触摸手势并监听完成/取消回调
+                val exec = ActionExecutor.execute(
+                    service = this,
+                    decision = decision,
+                    capturedTree = captured,
+                    preferGestureTap = preferGesture,
+                    onGestureResult = { completed ->
+                        if (!completed) {
+                            lastGestureCancelled = true
+                            Log.w(TAG, "Gesture tap CANCELLED by system pkg=$activePkg rule=${decision.ruleId}")
+                        }
+                    },
+                )
                 Log.i(TAG, "Action ${exec.actualActionType} (${exec.success}) pkg=$activePkg rule=${decision.ruleId} reason=${decision.reason} detail=${exec.failureDetail}")
 
                 if (isSameRuleRetry) {
@@ -204,7 +231,8 @@ class AdSkipAccessibilityService : AccessibilityService() {
                     lastTrackedRepeatCount++
                     lastTrackedAtMs = wallNow
                     val detail = buildString {
-                        append("重复命中第 ${lastTrackedRepeatCount + 1} 次仍未离开广告页")
+                        append("重复命中第 ${lastTrackedRepeatCount + 1} 次仍未离开广告页(已升级=${exec.actualActionType})")
+                        if (prevGestureCancelled) append(" | 上次手势被系统取消(onCancelled)")
                         if (exec.failureDetail.isNotBlank()) append(" | ${exec.failureDetail}")
                     }
                     repo.markHistoryIneffectiveAsync(lastTrackedRecordId, detail, lastTrackedRepeatCount)
