@@ -61,15 +61,19 @@ class M4ContextCloseModule : RuleModule {
                 }
             }
 
-            // 3) 右上角自绘无文字关闭按钮（20~120dp，右上 28%×30%，可点击）
+            // 3) 右上角自绘无文字关闭按钮（仅限非滚动、稀疏节点的全屏广告遮罩，严防小红书/商店等正常信息流页工具栏误触）
+            val isSparseAdOverlay = !snap.hasScrollableContent &&
+                snap.totalVisitedNodes <= 45 &&
+                (snap.hasCountdown || snap.textLen <= 80)
             if (ctx.isRuleEnabled(RULE_TOP_RIGHT_GEOM) &&
+                isSparseAdOverlay &&
                 node.isClickable &&
                 node.text.isEmpty() && node.contentDesc.isEmpty() &&
                 node.bounds.width in minDpPx..maxDpPx &&
                 node.bounds.height in minDpPx..maxDpPx &&
                 snap.screenWidth > 0 && snap.screenHeight > 0 &&
                 node.bounds.left >= snap.screenWidth * 0.72f &&
-                node.bounds.bottom <= snap.screenHeight * 0.30f &&
+                node.bounds.bottom <= snap.screenHeight * 0.22f &&
                 node.bounds.top >= 0
             ) {
                 geomHits.add(node)

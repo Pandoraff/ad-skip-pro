@@ -24,8 +24,8 @@ android {
         applicationId = "com.adskip.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10003
-        versionName = "1.0.3"
+        versionCode = 10004
+        versionName = "1.0.4"
 
         // 编译期注入默认上报网关，用户安装后零配置无感上报（可在 local.properties 或环境变量配置）
         buildConfigField("String", "DEFAULT_REPORT_GATEWAY_URL", buildConfigString("report.gateway.url", "ADSKIP_REPORT_URL"))

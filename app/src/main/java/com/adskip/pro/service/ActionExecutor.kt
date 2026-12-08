@@ -30,12 +30,13 @@ object ActionExecutor {
         service: AccessibilityService,
         decision: MatchDecision,
         capturedTree: CapturedTree,
+        preferGestureTap: Boolean = false,
     ): ActionExecutionResult {
         val snap = capturedTree.snapshot
         return when (decision.actionKind) {
             ActionKind.CLICK_NODE -> {
                 val raw = capturedTree.rawNodeAt(decision.targetNodeIndex)
-                if (raw != null && tryClickAncestors(raw)) {
+                if (!preferGestureTap && raw != null && tryClickAncestors(raw)) {
                     val r = Rect()
                     raw.getBoundsInScreen(r)
                     ActionExecutionResult(
@@ -59,11 +60,11 @@ object ActionExecutor {
                             success = false,
                             actualActionType = "CLICK_FAILED",
                             coordsDesc = "(${x.toInt()}, ${y.toInt()})",
-                            failureDetail = "action_click_failed_and_bounds_too_large(${node?.bounds})",
+                            failureDetail = "action_click_failed_and_bounds_too_large(${node.bounds})",
                         )
                         dispatchTap(service, x, y) -> ActionExecutionResult(
                             success = true,
-                            actualActionType = "GESTURE_TAP",
+                            actualActionType = if (preferGestureTap) "GESTURE_TAP_ESCALATED" else "GESTURE_TAP",
                             coordsDesc = "(${x.toInt()}, ${y.toInt()})",
                         )
                         else -> ActionExecutionResult(

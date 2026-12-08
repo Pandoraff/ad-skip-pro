@@ -223,6 +223,20 @@ class AppRepository(context: Context) {
         }
     }
 
+    /**
+     * 后台非阻塞上报：点击按钮后立即返回，网络请求在全局 IO 协程池执行（不卡弹窗、不随页面销毁取消）；
+     * 若网络失败自动落盘离线队列，联网后自动补发。
+     */
+    fun submitReportInBackground(
+        request: ReportRequest,
+        linkedHistoryId: Long = 0L,
+    ) {
+        if (prefs.effectiveReportGatewayUrl.isBlank()) return
+        scope.launch {
+            submitOrEnqueueReport(request, linkedHistoryId)
+        }
+    }
+
     fun flushPendingReportsAsync() {
         scope.launch { flushPendingReports() }
     }
