@@ -45,7 +45,6 @@ export default {
       );
     }
 
-    // 管理看板 HTML & JSON 查询（需带 ?key=<ADMIN_KEY 或 REPORT_SECRET>）
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/api/reports")) {
       const adminSecret = (env.ADMIN_KEY || env.REPORT_SECRET || "").trim();
       const providedKey = (url.searchParams.get("key") || request.headers.get("X-Admin-Key") || "").trim();
@@ -68,7 +67,6 @@ export default {
       });
     }
 
-    // 标记某条上报为已解决
     if (request.method === "POST" && url.pathname === "/api/resolve") {
       const adminSecret = (env.ADMIN_KEY || env.REPORT_SECRET || "").trim();
       const providedKey = (url.searchParams.get("key") || request.headers.get("X-Admin-Key") || "").trim();
@@ -85,7 +83,6 @@ export default {
       return json({ ok: true }, 200);
     }
 
-    // 客户端上报入口
     if (request.method !== "POST" || (url.pathname !== "/report" && url.pathname !== "/")) {
       return json({ error: "Not Found" }, 404);
     }
@@ -130,7 +127,6 @@ export default {
     let issueUrl = "";
     let issueNumber: number | null = null;
 
-    // 1) 写入 Cloudflare D1（按 dedup_key 自动归并聚合）
     if (env.DB) {
       await ensureSchema(env.DB);
       const existing: any = await env.DB.prepare(
@@ -160,7 +156,6 @@ export default {
       }
     }
 
-    // 2) 若已配置 GitHub Token，可选同步到 GitHub Issues
     if (env.GITHUB_TOKEN && env.GITHUB_OWNER && env.GITHUB_REPO) {
       const ghRes = await syncToGitHub(env, {
         kind: safeKind,
@@ -196,26 +191,17 @@ export default {
 };
 
 async function ensureSchema(db: D1Database): Promise<void> {
-  await db.exec(
-    `CREATE TABLE IF NOT EXISTS reports (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      dedup_key TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      package_name TEXT NOT NULL,
-      module_id TEXT NOT NULL,
-      rule_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      latest_body TEXT NOT NULL,
-      hit_count INTEGER NOT NULL DEFAULT 1,
-      resolved INTEGER NOT NULL DEFAULT 0,
-      github_issue_number INTEGER,
-      github_issue_url TEXT,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_reports_dedup ON reports(dedup_key, resolved);
-    CREATE INDEX IF NOT EXISTS idx_reports_updated ON reports(updated_at DESC);`,
-  );
+  await db
+    .prepare(
+      "CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, dedup_key TEXT NOT NULL, kind TEXT NOT NULL, package_name TEXT NOT NULL, module_id TEXT NOT NULL, rule_id TEXT NOT NULL, title TEXT NOT NULL, latest_body TEXT NOT NULL, hit_count INTEGER NOT NULL DEFAULT 1, resolved INTEGER NOT NULL DEFAULT 0, github_issue_number INTEGER, github_issue_url TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    )
+    .run();
+  await db
+    .prepare("CREATE INDEX IF NOT EXISTS idx_reports_dedup ON reports(dedup_key, resolved)")
+    .run();
+  await db
+    .prepare("CREATE INDEX IF NOT EXISTS idx_reports_updated ON reports(updated_at DESC)")
+    .run();
 }
 
 async function queryReports(db: D1Database, kind: string, pkg: string): Promise<any[]> {
