@@ -205,7 +205,9 @@ class DetectionEngine(
         moduleIds: List<String>,
     ): EngineOutcome {
         val contentless = snapshot.textLen <= M5BytedanceDramaModule.SPARSE_MAX_TEXT_LEN && !snapshot.hasVideoSurface
-        val landscapeAmbiguous = snapshot.isLandscape && snapshot.textLen <= M5BytedanceDramaModule.SPARSE_MAX_TEXT_LEN
+        // 横屏全屏广告常带有超过 30 字的推广/说明文案，外层已通过 !hasPlaybackControls && !hasUpcomingAd 保护正剧，
+        // 因此横屏模糊态不再限制 textLen <= 30，确保 Pillarbox / OrangeButton 主策略正常触发。
+        val landscapeAmbiguous = snapshot.isLandscape
         val ambiguity = Ambiguity(landscape = landscapeAmbiguous, contentless = contentless)
 
         if (!ambiguity.any) {
@@ -301,5 +303,14 @@ class DetectionEngine(
             activeModuleIds = moduleIds,
             traceReason = if (canReq) "发起视觉兜底截图" else "等待视觉截图结果",
         )
+    }
+
+    /** 汇总最近一次视觉截屏探测的原始证据（用于漏判与失败上报诊断，零隐私风险） */
+    fun describeLatestVisionProbe(now: Long): String {
+        val frame = screenshotProbe.last ?: return "none"
+        val resultAt = screenshotProbe.resultAt
+        val ageStr = if (resultAt > 0L) "${(now - resultAt).coerceAtLeast(0L)}ms" else "consumed"
+        return "seq=${frame.seq} age=$ageStr | pillar=${frame.pillar.describe()} | " +
+            "orange=${frame.orange.describe()} | hint=${frame.hint.describe()}"
     }
 }

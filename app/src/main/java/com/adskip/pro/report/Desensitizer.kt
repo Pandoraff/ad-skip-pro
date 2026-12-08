@@ -148,6 +148,7 @@ object Desensitizer {
         userNote: String,
         appVersion: String,
         deviceInfo: String,
+        diagnosticExtra: String = "",
     ): String = buildString {
         appendLine("## 漏识别广告反馈 (Missed Ad)")
         appendLine("- **广告形态**: $userCategory")
@@ -155,6 +156,13 @@ object Desensitizer {
         appendLine("- **目标 App**: `$appName` (`${snapshot.packageName}`) ver=`$targetAppVersion`")
         appendLine("- **当前策略与诊断**: `$routeSummary`")
         appendLine("- **客户端环境**: AdSkip Pro `$appVersion` | $deviceInfo")
+        if (diagnosticExtra.isNotBlank()) {
+            appendLine()
+            appendLine("### 窗口与视觉诊断")
+            appendLine("```text")
+            appendLine(diagnosticExtra.trimEnd())
+            appendLine("```")
+        }
         appendLine()
         appendLine("### 脱敏界面结构快照")
         appendLine("```text")

@@ -13,6 +13,7 @@ data class PendingMissedReport(
     val targetAppVersion: String,
     val routeSummary: String,
     val capturedAt: Long,
+    val diagnosticExtra: String = "",
 )
 
 class AdSkipApp : Application() {

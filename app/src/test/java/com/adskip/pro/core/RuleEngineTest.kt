@@ -101,11 +101,13 @@ class RuleEngineTest {
     @Test
     fun bypassWhitelistAndSystemProtectionSkipImmediately() {
         val engine = createEngine()
+        // 微信默认在免检白名单
         val wxSnap = makeSnapshot("com.tencent.mm", listOf(node(pkg = "com.tencent.mm", text = "跳过广告")))
         val wxRes = engine.evaluate(wxSnap, now = 10_000L)
         assertEquals(AppPolicyMode.BYPASS, wxRes.routeMode)
         assertNull(wxRes.decision)
 
+        // vivo OriginOS 桌面内置系统保护
         val sysSnap = makeSnapshot("com.bbk.launcher2", listOf(node(pkg = "com.bbk.launcher2", text = "跳过广告")))
         val sysRes = engine.evaluate(sysSnap, now = 10_000L)
         assertEquals(AppPolicyMode.BYPASS, sysRes.routeMode)
@@ -116,11 +118,13 @@ class RuleEngineTest {
     fun dedicatedRouteSupportsBothHongguoDramaAndManjuEqually() {
         val engine = createEngine()
 
+        // 红果免费漫剧 com.kylin.read 路由应自动命中专属模式并挂载 M5 + M6
         val route = engine.router.resolve("com.kylin.read")
         assertEquals(AppPolicyMode.DEDICATED, route.mode)
         assertTrue(route.visionEnabled)
         assertTrue(route.modules.any { it.moduleId == ModuleIds.BYTEDANCE_DRAMA })
 
+        // 漫剧插播「上滑继续看漫剧」-> 自动上滑
         val manjuAd = makeSnapshot(
             pkg = "com.kylin.read",
             nodes = listOf(node(pkg = "com.kylin.read", text = "上滑继续看漫剧")),
@@ -130,6 +134,7 @@ class RuleEngineTest {
         assertEquals(ActionKind.SWIPE_UP, out.decision?.actionKind)
         assertEquals(M5BytedanceDramaModule.RULE_SWIPE_HINT, out.decision?.ruleId)
 
+        // 漫剧正剧播放保护（含倍速/选集/第12集）-> 绝不误划
         val playback = makeSnapshot(
             pkg = "com.kylin.read",
             nodes = listOf(
@@ -146,21 +151,26 @@ class RuleEngineTest {
     fun genericRouteSkipsHeavyVisionAndMatchesSplashAndSdkAndTwist() {
         val engine = createEngine()
 
+        // 普通 App 不应开启 M6 视觉截图
         val route = engine.router.resolve("com.some.news")
         assertEquals(AppPolicyMode.DEFAULT_GENERIC, route.mode)
         assertFalse(route.visionEnabled)
 
+        // M1 通用跳过，同时忽略「跳过片头」
         val notAd = makeSnapshot("com.some.news", listOf(node(pkg = "com.some.news", text = "跳过片头")))
         assertNull(engine.evaluate(notAd, now = 10_000L).decision)
 
+        // M1 命中开屏「跳过 5s」
         val splash = makeSnapshot("com.some.news", listOf(node(pkg = "com.some.news", text = "跳过 5s")))
         val splashRes = engine.evaluate(splash, now = 10_000L)
         assertEquals(M1GenericSkipModule.RULE_SHORT_SKIP, splashRes.decision?.ruleId)
 
+        // M2 命中快手 SDK 跳过 ID
         val sdkSnap = makeSnapshot("com.other.app", listOf(node(pkg = "com.other.app", id = "ksad_splash_skip_tv", text = "")))
         val sdkRes = engine.evaluate(sdkSnap, now = 20_000L)
         assertEquals(M2SdkAllianceModule.RULE_SDK_SKIP_CLOSE_ID, sdkRes.decision?.ruleId)
 
+        // M3 命中摇一摇大容器 -> 右上角盲点
         val twistSnap = makeSnapshot(
             "com.twist.app",
             listOf(
@@ -181,11 +191,13 @@ class RuleEngineTest {
     fun suppressionRuleInterceptsFalsePositivePreciselyWithoutAffectingOtherAds() {
         val engine = createEngine()
 
+        // 模拟误点按钮：text="跳过 3s", id="custom_btn", bounds=[950,120][1180,200]
         val btn = node(pkg = "com.demo.app", id = "custom_btn", text = "跳过 3s", bounds = BoundsRect(950, 120, 1180, 200))
         val snap1 = makeSnapshot("com.demo.app", listOf(btn))
         val first = engine.evaluate(snap1, now = 10_000L)
         assertNotNull(first.decision)
 
+        // 用户把这次记录标记为误识别 -> 生成精确指纹豁免（数字已归一化为 "跳过 #s"）
         val sig = first.decision!!.signature
         assertEquals("跳过 #s", sig.normalizedText)
         engine.suppressionMatcher.updateRules(
@@ -203,11 +215,13 @@ class RuleEngineTest {
             ),
         )
 
+        // 即使倒计时数字变成 "跳过 2s"，依然被精确放行！
         val snap2 = makeSnapshot("com.demo.app", listOf(btn.copy(text = "跳过 2s")))
         val second = engine.evaluate(snap2, now = 20_000L)
         assertNull(second.decision)
         assertEquals(42L, second.suppressedByRuleId)
 
+        // 但同一个 App 里的真正广告按钮（不同 viewId / 坐标）仍正常跳过！
         val realAdBtn = node(pkg = "com.demo.app", id = "tt_splash_skip", text = "跳过广告", bounds = BoundsRect(900, 80, 1100, 150))
         val snap3 = makeSnapshot("com.demo.app", listOf(realAdBtn))
         val third = engine.evaluate(snap3, now = 30_000L)
@@ -218,9 +232,11 @@ class RuleEngineTest {
     fun contextCloseRequiresAdContextAndPreventsHandsOffAndDangerousClicks() {
         val engine = createEngine()
 
+        // 无广告上下文时，普通右上角「关闭」绝不点击
         val normalClose = makeSnapshot("com.normal.app", listOf(node(pkg = "com.normal.app", text = "关闭")))
         assertNull(engine.evaluate(normalClose, now = 10_000L).decision)
 
+        // 有广告上下文时，命中角落关闭，但绝不点「立即下载」
         val adWithClose = makeSnapshot(
             "com.normal.app",
             listOf(
@@ -295,5 +311,62 @@ class RuleEngineTest {
         assertTrue(md.contains("系统自动无感诊断"))
         assertFalse(md.contains("13800138000"))
         assertTrue(md.contains("<phone>"))
+    }
+
+    @Test
+    fun landscapeHongguoAdTriggersVisionEvenWithLongAdCopyAndProtectsPlayback() {
+        val engine = createEngine()
+
+        // 横屏红果广告即使包含超过 30 字的推广文案（且无正剧播放控件），仍应触发视觉截图探测
+        val landscapeAd = makeSnapshot(
+            pkg = "com.phoenix.read",
+            screenW = 2800,
+            screenH = 1260,
+            hasVideoSurface = true,
+            nodes = listOf(
+                node(
+                    0,
+                    pkg = "com.phoenix.read",
+                    text = "限时福利大放送，点击下方按钮立享超值好礼，精彩内容不容错过立即体验更多惊喜",
+                    bounds = BoundsRect(200, 900, 2200, 1020),
+                    clickable = false,
+                ),
+            ),
+        )
+        assertTrue(landscapeAd.isLandscape)
+        assertTrue(landscapeAd.textLen > M5BytedanceDramaModule.SPARSE_MAX_TEXT_LEN)
+        val out = engine.evaluate(landscapeAd, now = 10_000L)
+        assertNull(out.decision)
+        assertTrue("横屏无正剧控件时应触发视觉截图", out.needScreenshot)
+
+        // 横屏红果正剧（出现倍速/选集）绝不触发视觉截图
+        val landscapeDrama = makeSnapshot(
+            pkg = "com.phoenix.read",
+            screenW = 2800,
+            screenH = 1260,
+            hasVideoSurface = true,
+            nodes = listOf(
+                node(0, pkg = "com.phoenix.read", text = "倍速", bounds = BoundsRect(2200, 1100, 2320, 1180)),
+                node(1, pkg = "com.phoenix.read", text = "选集", bounds = BoundsRect(2400, 1100, 2520, 1180)),
+            ),
+        )
+        val dramaOut = engine.evaluate(landscapeDrama, now = 15_000L)
+        assertNull(dramaOut.decision)
+        assertFalse("横屏正剧不应触发视觉截图", dramaOut.needScreenshot)
+
+        // 漏判报告应包含窗口与视觉诊断块
+        val missedMd = Desensitizer.buildMissedAdMarkdown(
+            snapshot = landscapeAd,
+            appName = "红果免费短剧",
+            targetAppVersion = "7.4.0",
+            routeSummary = "mode=DEDICATED",
+            userCategory = "插播/倒计时广告",
+            userNote = "",
+            appVersion = "1.0.3",
+            deviceInfo = "vivo V2338A",
+            diagnosticExtra = "windowFrame=2800x1260 displayMetrics=1260x2800 isLandscape=true",
+        )
+        assertTrue(missedMd.contains("### 窗口与视觉诊断"))
+        assertTrue(missedMd.contains("windowFrame=2800x1260 displayMetrics=1260x2800"))
     }
 }

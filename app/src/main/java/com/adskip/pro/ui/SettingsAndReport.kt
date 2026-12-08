@@ -66,6 +66,7 @@ fun SettingsTab(repo: AppRepository) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 问题反馈与无感自动诊断
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("问题上报与失败自动诊断", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -164,6 +165,7 @@ fun SettingsTab(repo: AppRepository) {
             }
         }
 
+        // 保活与维护
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("保活与数据维护", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -188,6 +190,7 @@ fun SettingsTab(repo: AppRepository) {
             }
         }
 
+        // 已注册规则模块一览
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("内置模块化规则库 (${repo.allModules.size} 个模块)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -232,6 +235,7 @@ fun MissedAdReportDialog(
             userNote = note,
             appVersion = BuildConfig.VERSION_NAME,
             deviceInfo = GitHubReportUploader.deviceSummary(),
+            diagnosticExtra = pending.diagnosticExtra,
         )
     }
 
