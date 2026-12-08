@@ -260,6 +260,7 @@ private fun HistoryDetailAndCorrectionDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    // mode: 0 = 识别到但操作未成功/没跳过 (action-failed), 1 = 误识别放行 (false-positive)
     var issueMode by remember(record.id) {
         mutableIntStateOf(if (record.execOutcome != ExecutionOutcome.SUCCESS) 0 else 1)
     }
@@ -300,6 +301,7 @@ private fun HistoryDetailAndCorrectionDialog(
                 Text("指纹: id=${record.signature.viewId} txt=${record.signature.normalizedText} box=${record.signature.quantizedBounds}", style = MaterialTheme.typography.bodySmall)
 
                 HorizontalDivider()
+                // 问题分流：操作未成功 vs 误识别
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = issueMode == 0,
@@ -380,8 +382,7 @@ private fun HistoryDetailAndCorrectionDialog(
                 enabled = !submitting,
                 onClick = {
                     if (issueMode == 0) {
-                        submitting = true
-                        statusMsg = "正在脱敏上报…"
+                        // 上报操作失败 / 未生效（后台非阻塞发送，弹窗立即关闭）
                         val md = Desensitizer.buildActionFailedMarkdown(
                             record = record,
                             userCategory = failCategory,
@@ -399,25 +400,15 @@ private fun HistoryDetailAndCorrectionDialog(
                             bodyMarkdown = md,
                             labels = listOf("action-failed", "pkg:${record.packageName}", "rule:${record.ruleId}"),
                         )
-                        scope.launch {
-                            when (val out = repo.submitOrEnqueueReport(req, linkedHistoryId = record.id)) {
-                                is SubmitOutcome.Sent -> {
-                                    submitting = false
-                                    Toast.makeText(context, "反馈已送达（#${out.issueNumber ?: ""}）", Toast.LENGTH_SHORT).show()
-                                    onDismiss()
-                                }
-                                is SubmitOutcome.QueuedOffline -> {
-                                    submitting = false
-                                    Toast.makeText(context, "已加入离线队列，恢复网络后自动补发", Toast.LENGTH_LONG).show()
-                                    onDismiss()
-                                }
-                                is SubmitOutcome.NotConfigured -> {
-                                    submitting = false
-                                    statusMsg = out.message
-                                }
-                            }
+                        if (repo.prefs.isReportGatewayReady) {
+                            repo.submitReportInBackground(req, linkedHistoryId = record.id)
+                            Toast.makeText(context, "已提交，正在后台上报", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        } else {
+                            statusMsg = "当前安装包未内置默认上报网关，请点「复制报告」手动反馈"
                         }
                     } else {
+                        // 误识别放行（+ 可选后台非阻塞上报）
                         when (correctionTier) {
                             0 -> repo.markFalsePositiveExact(record, note.ifBlank { fpCategory })
                             1 -> repo.markFalsePositiveDisableRule(record)
@@ -427,8 +418,6 @@ private fun HistoryDetailAndCorrectionDialog(
                             Toast.makeText(context, "已本地放行生效", Toast.LENGTH_SHORT).show()
                             onDismiss()
                         } else {
-                            submitting = true
-                            statusMsg = "本地放行已生效，正在上报…"
                             val md = Desensitizer.buildFalsePositiveMarkdown(
                                 record = record,
                                 userCategory = fpCategory,
@@ -445,23 +434,13 @@ private fun HistoryDetailAndCorrectionDialog(
                                 bodyMarkdown = md,
                                 labels = listOf("false-positive", "pkg:${record.packageName}", "rule:${record.ruleId}"),
                             )
-                            scope.launch {
-                                when (val out = repo.submitOrEnqueueReport(req, linkedHistoryId = record.id)) {
-                                    is SubmitOutcome.Sent -> {
-                                        submitting = false
-                                        Toast.makeText(context, "已本地放行并自动上报", Toast.LENGTH_SHORT).show()
-                                        onDismiss()
-                                    }
-                                    is SubmitOutcome.QueuedOffline -> {
-                                        submitting = false
-                                        Toast.makeText(context, "已本地放行，报告将在联网后自动补发", Toast.LENGTH_LONG).show()
-                                        onDismiss()
-                                    }
-                                    is SubmitOutcome.NotConfigured -> {
-                                        submitting = false
-                                        statusMsg = "本地放行已生效；${out.message}"
-                                    }
-                                }
+                            if (repo.prefs.isReportGatewayReady) {
+                                repo.submitReportInBackground(req, linkedHistoryId = record.id)
+                                Toast.makeText(context, "已本地放行，正在后台上报", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            } else {
+                                Toast.makeText(context, "已本地放行（未配置上报网关）", Toast.LENGTH_SHORT).show()
+                                onDismiss()
                             }
                         }
                     }

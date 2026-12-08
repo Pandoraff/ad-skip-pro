@@ -189,14 +189,15 @@ class AdSkipAccessibilityService : AccessibilityService() {
             // 执行命中动作并全量写入 7 天历史记录（包含操作失败与实效回检未生效）
             if (skipOn && outcome.decision != null) {
                 val decision = outcome.decision
-                val exec = ActionExecutor.execute(this, decision, captured)
-                Log.i(TAG, "Action ${exec.actualActionType} (${exec.success}) pkg=$activePkg rule=${decision.ruleId} reason=${decision.reason} detail=${exec.failureDetail}")
-
                 val wallNow = System.currentTimeMillis()
                 val isSameRuleRetry = lastTrackedRecordId > 0L &&
                     lastTrackedPkg == activePkg &&
                     lastTrackedRuleId == decision.ruleId &&
                     (wallNow - lastTrackedAtMs) in 500L..6_000L
+
+                // 同规则短时间重复命中说明上次 ACTION_CLICK 被广告 SDK 吞掉，自动升级为真实触摸手势 GESTURE_TAP
+                val exec = ActionExecutor.execute(this, decision, captured, preferGestureTap = isSameRuleRetry)
+                Log.i(TAG, "Action ${exec.actualActionType} (${exec.success}) pkg=$activePkg rule=${decision.ruleId} reason=${decision.reason} detail=${exec.failureDetail}")
 
                 if (isSameRuleRetry) {
                     // 短时间内同规则再次命中：说明前一次动作未把广告划走/关掉，更新前一条历史为「未生效」并累计重试次数，避免刷屏

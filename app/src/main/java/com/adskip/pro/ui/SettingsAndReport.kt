@@ -279,8 +279,6 @@ fun MissedAdReportDialog(
             Button(
                 enabled = !submitting,
                 onClick = {
-                    submitting = true
-                    statusMsg = "正在提交…"
                     val req = ReportRequest(
                         kind = ReportKind.MISSED_AD,
                         title = "[漏识别] ${pending.appName} (${pending.snapshot.packageName}) - $category",
@@ -290,23 +288,12 @@ fun MissedAdReportDialog(
                         bodyMarkdown = previewMd,
                         labels = listOf("missed-ad", "pkg:${pending.snapshot.packageName}"),
                     )
-                    scope.launch {
-                        when (val out = repo.submitOrEnqueueReport(req)) {
-                            is SubmitOutcome.Sent -> {
-                                submitting = false
-                                Toast.makeText(context, "感谢反馈，已自动提交（#${out.issueNumber ?: ""}）", Toast.LENGTH_SHORT).show()
-                                onDismiss()
-                            }
-                            is SubmitOutcome.QueuedOffline -> {
-                                submitting = false
-                                Toast.makeText(context, "已暂存离线队列，联网后自动提交", Toast.LENGTH_LONG).show()
-                                onDismiss()
-                            }
-                            is SubmitOutcome.NotConfigured -> {
-                                submitting = false
-                                statusMsg = out.message
-                            }
-                        }
+                    if (repo.prefs.isReportGatewayReady) {
+                        repo.submitReportInBackground(req)
+                        Toast.makeText(context, "感谢反馈，正在后台上报", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    } else {
+                        statusMsg = "当前安装包未内置默认上报网关，请点「复制报告」手动反馈"
                     }
                 },
             ) { Text("一键反馈") }

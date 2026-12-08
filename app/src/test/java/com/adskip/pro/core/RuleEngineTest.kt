@@ -369,4 +369,30 @@ class RuleEngineTest {
         assertTrue(missedMd.contains("### 窗口与视觉诊断"))
         assertTrue(missedMd.contains("windowFrame=2800x1260 displayMetrics=1260x2800"))
     }
+
+    @Test
+    fun m4TopRightUnlabeledIconIgnoresDenseFeedPagesButMatchesSparseAdOverlay() {
+        val engine = createEngine()
+
+        // 模拟小红书 / Google Play 正常信息流页：含推广字样(adCtx=true) + 右上角无字图标 + 可滚动/高文本量 -> 绝不误点
+        val feedNodes = listOf(
+            node(0, pkg = "com.xingin.xhs", text = "广告", bounds = BoundsRect(40, 1200, 120, 1250), clickable = false),
+            node(1, pkg = "com.xingin.xhs", cls = "android.widget.FrameLayout", text = "", bounds = BoundsRect(1008, 294, 1155, 434), clickable = true),
+            node(2, pkg = "com.xingin.xhs", text = "发现更多精彩图文与穿搭推荐，点击查看更多热门笔记内容与精选推荐列表展示文本超过八十字用于模拟正常信息流页面", bounds = BoundsRect(40, 500, 1100, 900), clickable = false),
+        )
+        val denseFeed = makeSnapshot("com.xingin.xhs", feedNodes, hasScrollable = true)
+        assertNull("信息流页面绝不应触发右上角无字关闭图标误触", engine.evaluate(denseFeed, now = 10_000L).decision)
+
+        // 模拟真实全屏插屏广告：非滚动、稀疏节点、含「广告」角标 + 右上角无字关闭图标 -> 正常命中
+        val sparseAd = makeSnapshot(
+            "com.demo.game",
+            listOf(
+                node(0, pkg = "com.demo.game", text = "广告", bounds = BoundsRect(40, 120, 120, 170), clickable = false),
+                node(1, pkg = "com.demo.game", cls = "android.widget.ImageView", text = "", bounds = BoundsRect(1080, 120, 1180, 220), clickable = true),
+            ),
+            hasScrollable = false,
+        )
+        val adRes = engine.evaluate(sparseAd, now = 20_000L)
+        assertEquals(M4ContextCloseModule.RULE_TOP_RIGHT_GEOM, adRes.decision?.ruleId)
+    }
 }
