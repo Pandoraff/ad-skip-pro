@@ -1,16 +1,81 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- 外层护盾光弧（安全区 24..84 内） -->
     <path
-        android:fillColor="#1565C0"
-        android:pathData="M0,0h108v108h-108z" />
+        android:fillAlpha="0.16"
+        android:pathData="M54,24 C66,28 74,31 78,32.5 C78,52 72,68.5 54,82 C36,68.5 30,52 30,32.5 C34,31 42,28 54,24 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="78"
+                android:endY="82"
+                android:startX="30"
+                android:startY="24"
+                android:type="linear">
+                <item android:color="#34D399" android:offset="0.0" />
+                <item android:color="#06B6D4" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 护盾描边 -->
     <path
+        android:fillColor="#00000000"
+        android:pathData="M54,25.5 C65.2,29.2 72.8,32 76.5,33.4 C76.5,51.6 70.9,67.1 54,80 C37.1,67.1 31.5,51.6 31.5,33.4 C35.2,32 42.8,29.2 54,25.5 Z"
+        android:strokeWidth="2.4">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="76"
+                android:endY="80"
+                android:startX="32"
+                android:startY="25"
+                android:type="linear">
+                <item android:color="#6EE7B7" android:offset="0.0" />
+                <item android:color="#10B981" android:offset="0.5" />
+                <item android:color="#22D3EE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 主体跃迁快进双翼（翡翠绿 -> 电光青） -->
+    <path android:pathData="M40,39.5 L62,53 L40,66.5 L45.5,53 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="64"
+                android:endY="66"
+                android:startX="40"
+                android:startY="39"
+                android:type="linear">
+                <item android:color="#A7F3D0" android:offset="0.0" />
+                <item android:color="#10B981" android:offset="0.45" />
+                <item android:color="#06B6D4" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 上翼玻璃高光面 -->
+    <path
+        android:fillAlpha="0.45"
         android:fillColor="#FFFFFF"
-        android:pathData="M34,34 L62,54 L34,74 Z" />
-    <path
-        android:fillColor="#90CAF9"
-        android:pathData="M62,34 L72,34 L72,74 L62,74 Z" />
+        android:pathData="M40,39.5 L62,53 L45.5,53 Z" />
+
+    <!-- 右侧竖向跳过光柱 -->
+    <path android:pathData="M64.5,40.5 C64.5,39.1 65.6,38 67,38 L67.5,38 C68.9,38 70,39.1 70,40.5 L70,65.5 C70,66.9 68.9,68 67.5,68 L67,68 C65.6,68 64.5,66.9 64.5,65.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="67"
+                android:endY="68"
+                android:startX="67"
+                android:startY="38"
+                android:type="linear">
+                <item android:color="#67E8F9" android:offset="0.0" />
+                <item android:color="#10B981" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

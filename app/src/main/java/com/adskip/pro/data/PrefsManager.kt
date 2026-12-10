@@ -18,8 +18,13 @@ class PrefsManager(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_BALL_ENABLED, value).apply()
 
     var ballAlpha: Int
-        get() = prefs.getInt(KEY_BALL_ALPHA, 85).coerceIn(10, 100)
-        set(value) = prefs.edit().putInt(KEY_BALL_ALPHA, value.coerceIn(10, 100)).apply()
+        get() = prefs.getInt(KEY_BALL_ALPHA, 88).coerceIn(15, 100)
+        set(value) = prefs.edit().putInt(KEY_BALL_ALPHA, value.coerceIn(15, 100)).apply()
+
+    /** 悬浮球形态：orb（极简圆球）/ pill（磨砂胶囊） */
+    var ballStyle: String
+        get() = prefs.getString(KEY_BALL_STYLE, BALL_STYLE_ORB) ?: BALL_STYLE_ORB
+        set(value) = prefs.edit().putString(KEY_BALL_STYLE, value).apply()
 
     var debugOverlayEnabled: Boolean
         get() = prefs.getBoolean(KEY_DEBUG_OVERLAY, false)
@@ -95,6 +100,9 @@ class PrefsManager(context: Context) {
         private const val KEY_AD_SKIP_ENABLED = "ad_skip_enabled"
         private const val KEY_BALL_ENABLED = "ball_enabled"
         private const val KEY_BALL_ALPHA = "ball_alpha"
+        private const val KEY_BALL_STYLE = "ball_style"
+        const val BALL_STYLE_ORB = "orb"
+        const val BALL_STYLE_PILL = "pill"
         private const val KEY_DEBUG_OVERLAY = "debug_overlay"
         private const val KEY_GENERIC_ENABLED = "generic_enabled"
         private const val KEY_GENERIC_MODULES = "generic_modules"
