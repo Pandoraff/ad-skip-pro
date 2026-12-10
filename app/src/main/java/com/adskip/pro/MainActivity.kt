@@ -8,28 +8,45 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.adskip.pro.service.FloatingBallService
 import com.adskip.pro.service.KeepAliveManager
+import com.adskip.pro.ui.AdSkipColors
+import com.adskip.pro.ui.AdSkipProTheme
 import com.adskip.pro.ui.HistoryTab
 import com.adskip.pro.ui.HomeTab
 import com.adskip.pro.ui.MissedAdReportDialog
@@ -55,52 +72,94 @@ class MainActivity : ComponentActivity() {
 
         val repo = AdSkipApp.instance.repository
         setContent {
-            MaterialTheme {
+            AdSkipProTheme {
                 Scaffold(
+                    containerColor = AdSkipColors.Canvas,
                     topBar = {
                         TopAppBar(
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = AdSkipColors.Canvas,
+                                titleContentColor = AdSkipColors.SlateTitle,
+                            ),
                             title = {
-                                Text(
-                                    when (activeTab) {
-                                        0 -> "净跃 AdSkip Pro"
-                                        1 -> "黑白名单与模块路由"
-                                        2 -> "7 天历史与误判补正"
-                                        else -> "上报网关与设置"
-                                    },
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(AdSkipColors.EmeraldBright),
+                                    )
+                                    Column {
+                                        Text(
+                                            text = when (activeTab) {
+                                                0 -> "净跃 AdSkip Pro"
+                                                1 -> "策略与名单"
+                                                2 -> "历史与补正"
+                                                else -> "系统设置"
+                                            },
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
                             },
                         )
                     },
                     bottomBar = {
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = activeTab == 0,
-                                onClick = { activeTab = 0 },
-                                icon = { Icon(Icons.Default.Home, contentDescription = "首页") },
-                                label = { Text("首页") },
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == 1,
-                                onClick = { activeTab = 1 },
-                                icon = { Icon(Icons.Default.Tune, contentDescription = "名单规则") },
-                                label = { Text("名单规则") },
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == 2,
-                                onClick = { activeTab = 2 },
-                                icon = { Icon(Icons.Default.History, contentDescription = "历史补正") },
-                                label = { Text("历史补正") },
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == 3,
-                                onClick = { activeTab = 3 },
-                                icon = { Icon(Icons.Default.Settings, contentDescription = "设置") },
-                                label = { Text("设置") },
-                            )
+                        Column {
+                            HorizontalDivider(color = AdSkipColors.CardBorder, thickness = 1.dp)
+                            NavigationBar(
+                                containerColor = Color.White,
+                                tonalElevation = 0.dp,
+                            ) {
+                                val navColors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = AdSkipColors.Emerald,
+                                    selectedTextColor = AdSkipColors.Emerald,
+                                    indicatorColor = AdSkipColors.MintSoft,
+                                    unselectedIconColor = AdSkipColors.SlateMuted,
+                                    unselectedTextColor = AdSkipColors.SlateMuted,
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == 0,
+                                    onClick = { activeTab = 0 },
+                                    icon = { Icon(Icons.Rounded.Home, contentDescription = "首页") },
+                                    label = { Text("首页", fontWeight = if (activeTab == 0) FontWeight.SemiBold else FontWeight.Normal) },
+                                    colors = navColors,
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == 1,
+                                    onClick = { activeTab = 1 },
+                                    icon = { Icon(Icons.Rounded.Tune, contentDescription = "策略") },
+                                    label = { Text("策略", fontWeight = if (activeTab == 1) FontWeight.SemiBold else FontWeight.Normal) },
+                                    colors = navColors,
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == 2,
+                                    onClick = { activeTab = 2 },
+                                    icon = { Icon(Icons.Rounded.History, contentDescription = "历史") },
+                                    label = { Text("历史", fontWeight = if (activeTab == 2) FontWeight.SemiBold else FontWeight.Normal) },
+                                    colors = navColors,
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == 3,
+                                    onClick = { activeTab = 3 },
+                                    icon = { Icon(Icons.Rounded.Settings, contentDescription = "设置") },
+                                    label = { Text("设置", fontWeight = if (activeTab == 3) FontWeight.SemiBold else FontWeight.Normal) },
+                                    colors = navColors,
+                                )
+                            }
                         }
                     },
                 ) { innerPadding ->
-                    Box(modifier = Modifier.padding(innerPadding)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(AdSkipColors.Canvas)
+                            .padding(innerPadding),
+                    ) {
                         when (activeTab) {
                             0 -> HomeTab(
                                 repo = repo,
