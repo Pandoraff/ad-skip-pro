@@ -6,18 +6,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -61,10 +63,14 @@ fun PolicyTab(repo: AppRepository) {
     val bypassPolicies = policies.filter { it.mode == AppPolicyMode.BYPASS }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("专项黑名单(${dedicatedPolicies.size})") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("免检白名单(${bypassPolicies.size})") })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("通用默认规则") })
+        TabRow(
+            selectedTabIndex = subTab,
+            containerColor = AdSkipColors.Canvas,
+            contentColor = AdSkipColors.Emerald,
+        ) {
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("专项引擎(${dedicatedPolicies.size})", fontWeight = FontWeight.Medium) })
+            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("白名单(${bypassPolicies.size})", fontWeight = FontWeight.Medium) })
+            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("通用规则", fontWeight = FontWeight.Medium) })
         }
 
         when (subTab) {
@@ -72,8 +78,8 @@ fun PolicyTab(repo: AppRepository) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -83,44 +89,52 @@ fun PolicyTab(repo: AppRepository) {
                         Text(
                             "仅对这些 App 运行指定模块组合，隔离通用扫描",
                             style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
+                            color = AdSkipColors.SlateMuted,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
                         )
-                        Button(onClick = { pickingForMode = AppPolicyMode.DEDICATED }) {
+                        Button(
+                            onClick = { pickingForMode = AppPolicyMode.DEDICATED },
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
                             Text("+ 添加 App")
                         }
                     }
 
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(dedicatedPolicies, key = { it.packageName }) { policy ->
                             val (appName, _) = remember(policy.packageName) { repo.resolveAppMeta(policy.packageName) }
-                            Card(
+                            CleanCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { editingPolicy = policy },
                             ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(appName, fontWeight = FontWeight.SemiBold)
-                                            Text(policy.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(appName, fontWeight = FontWeight.Bold, color = AdSkipColors.SlateTitle)
+                                            Text(policy.packageName, style = MaterialTheme.typography.bodySmall, color = AdSkipColors.SlateMuted)
                                         }
-                                        TextButton(onClick = { editingPolicy = policy }) { Text("配置模块") }
+                                        StatusBadge(
+                                            text = "专属引擎",
+                                            bgColor = AdSkipColors.MintWash,
+                                            textColor = AdSkipColors.Emerald,
+                                        )
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         policy.enabledModuleIds.forEach { mid ->
                                             val modName = repo.allModules.firstOrNull { it.moduleId == mid }?.displayName ?: mid
-                                            AssistChip(onClick = { editingPolicy = policy }, label = { Text(modName) })
+                                            AssistChip(onClick = { editingPolicy = policy }, label = { Text(modName, style = MaterialTheme.typography.labelSmall) })
                                         }
                                     }
                                     if (policy.disabledRuleIds.isNotEmpty()) {
                                         Text(
                                             "已单独禁用子规则: ${policy.disabledRuleIds.joinToString(", ")}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.error,
+                                            color = AdSkipColors.RoseText,
                                         )
                                     }
                                 }
@@ -134,8 +148,8 @@ fun PolicyTab(repo: AppRepository) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -145,46 +159,64 @@ fun PolicyTab(repo: AppRepository) {
                         Text(
                             "白名单内的 App 在入口 0ms 直接放行，完全不扫描",
                             style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
+                            color = AdSkipColors.SlateMuted,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
                         )
-                        Button(onClick = { pickingForMode = AppPolicyMode.BYPASS }) {
+                        Button(
+                            onClick = { pickingForMode = AppPolicyMode.BYPASS },
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
                             Text("+ 加白名单")
                         }
                     }
 
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(bypassPolicies, key = { it.packageName }) { policy ->
                             val (appName, _) = remember(policy.packageName) { repo.resolveAppMeta(policy.packageName) }
-                            Card(modifier = Modifier.fillMaxWidth()) {
+                            CleanCard(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(14.dp),
+                                        .padding(16.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(appName, fontWeight = FontWeight.SemiBold)
-                                        Text(policy.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(appName, fontWeight = FontWeight.Bold, color = AdSkipColors.SlateTitle)
+                                            StatusBadge("免检白名单", AdSkipColors.SlateChipBg, AdSkipColors.SlateBody)
+                                        }
+                                        Text(policy.packageName, style = MaterialTheme.typography.bodySmall, color = AdSkipColors.SlateMuted)
                                     }
-                                    OutlinedButton(onClick = { repo.removePolicy(policy.packageName) }) {
+                                    OutlinedButton(
+                                        onClick = { repo.removePolicy(policy.packageName) },
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
                                         Text("移出")
                                     }
                                 }
                             }
                         }
                         item {
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CleanCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                containerColor = AdSkipColors.MintWash,
+                                borderColor = AdSkipColors.MintSoft,
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
                                         "系统内置不可误删保护 (${SystemProtection.BUILTIN_BYPASS_PACKAGES.size} 项)",
                                         style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AdSkipColors.Emerald,
                                     )
                                     Text(
                                         "桌面、最近任务、OriginOS 上滑、系统设置、权限弹窗及主流输入法均自动免检，杜绝误触。",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = AdSkipColors.SlateBody,
                                     )
                                 }
                             }
@@ -199,6 +231,7 @@ fun PolicyTab(repo: AppRepository) {
         }
     }
 
+    // 选择 App 弹窗
     pickingForMode?.let { targetMode ->
         AppPickerDialog(
             installedApps = installedApps,
@@ -220,6 +253,7 @@ fun PolicyTab(repo: AppRepository) {
         )
     }
 
+    // 编辑专项 App 模块组合弹窗
     editingPolicy?.let { pol ->
         DedicatedPolicyEditorDialog(
             repo = repo,
@@ -250,11 +284,11 @@ private fun GenericRuleConfigSection(repo: AppRepository) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CleanCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SwitchRow(
                     title = "启用其余 App 通用规则",
-                    subtitle = "适配除「白名单」和「专项黑名单」外的所有 App",
+                    subtitle = "适配除「白名单」和「专项引擎」外的所有 App",
                     checked = genericEnabled,
                     onCheckedChange = { on ->
                         genericEnabled = on
@@ -265,15 +299,10 @@ private fun GenericRuleConfigSection(repo: AppRepository) {
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("通用默认启用的规则模块", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "建议只保留轻量级节点模块（M1~M4），把重的短剧/视觉兜底留给专项黑名单，保持零拖慢。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+        CleanCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionTitle("通用默认启用的规则模块", "建议只保留轻量级节点模块（M1~M4），保持零拖慢")
+                HorizontalDivider(color = AdSkipColors.Divider, modifier = Modifier.padding(vertical = 4.dp))
                 repo.allModules.forEach { mod ->
                     val checked = mod.moduleId in selectedModules
                     Row(
@@ -305,9 +334,9 @@ private fun GenericRuleConfigSection(repo: AppRepository) {
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("全局自定义跳过关键词（逗号分隔）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        CleanCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionTitle("全局自定义跳过关键词", "多个关键词请用逗号分隔")
                 OutlinedTextField(
                     value = customKw,
                     onValueChange = {
@@ -316,6 +345,7 @@ private fun GenericRuleConfigSection(repo: AppRepository) {
                         repo.refreshRouterFromPrefs()
                     },
                     placeholder = { Text("例如：暂不更新, 残忍拒绝, 以后再说") },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

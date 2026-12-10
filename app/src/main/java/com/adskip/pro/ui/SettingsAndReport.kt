@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -29,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -67,19 +69,30 @@ fun SettingsTab(repo: AppRepository) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 问题反馈与无感自动诊断
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("问题上报与失败自动诊断", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        CleanCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionTitle("问题上报与自动诊断")
+                    StatusBadge(
+                        text = if (repo.prefs.isReportGatewayReady) "通道已就绪" else "未配置",
+                        bgColor = if (repo.prefs.isReportGatewayReady) AdSkipColors.MintWash else AdSkipColors.SlateChipBg,
+                        textColor = if (repo.prefs.isReportGatewayReady) AdSkipColors.Emerald else AdSkipColors.SlateMuted,
+                    )
+                }
 
                 val channelStatus = when {
-                    repo.prefs.customReportGatewayUrl.isNotBlank() -> "当前通道：已就绪（开发者自定义覆写）"
-                    repo.prefs.hasBuiltInGateway -> "当前通道：内置免配置通道已就绪（用户零感知）"
-                    else -> "当前通道：构建时未注入默认网关（支持复制报告或展开下方高级配置）"
+                    repo.prefs.customReportGatewayUrl.isNotBlank() -> "当前通道：开发者自定义覆写网关"
+                    repo.prefs.hasBuiltInGateway -> "当前通道：内置免配置云端通道（后台静默上报）"
+                    else -> "当前通道：未注入默认网关（支持复制报告或展开下方配置）"
                 }
                 Text(
                     channelStatus,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (repo.prefs.isReportGatewayReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = AdSkipColors.SlateBody,
                 )
 
                 SwitchRow(
@@ -166,9 +179,9 @@ fun SettingsTab(repo: AppRepository) {
         }
 
         // 保活与维护
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("保活与数据维护", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        CleanCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionTitle("保活与数据维护")
                 SwitchRow(
                     title = "无障碍防杀自动恢复",
                     subtitle = "需通过 ADB 授予 WRITE_SECURE_SETTINGS；系统清理后台时自动恢复服务",
@@ -180,30 +193,46 @@ fun SettingsTab(repo: AppRepository) {
                         else KeepAliveManager.cancelWatch(context)
                     },
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = AdSkipColors.Divider)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        repo.clearAllHistory()
-                        Toast.makeText(context, "已清空本地跳过历史", Toast.LENGTH_SHORT).show()
-                    }) { Text("清空 7 天历史") }
+                    OutlinedButton(
+                        onClick = {
+                            repo.clearAllHistory()
+                            Toast.makeText(context, "已清空本地跳过历史", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("清空 7 天历史") }
                 }
             }
         }
 
         // 已注册规则模块一览
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("内置模块化规则库 (${repo.allModules.size} 个模块)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        CleanCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionTitle("内置模块化规则库", "共注册 ${repo.allModules.size} 个独立可插拔引擎模块")
                 repo.allModules.forEach { mod ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("${mod.moduleId} · ${mod.displayName} [${mod.costTier.label}]", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${mod.moduleId} · ${mod.displayName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AdSkipColors.SlateTitle,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StatusBadge(mod.costTier.label, AdSkipColors.SlateChipBg, AdSkipColors.SlateBody)
+                        }
                         Text(
                             "子规则(${mod.subRules.size}): ${mod.subRules.joinToString(", ") { it.name }}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = AdSkipColors.SlateMuted,
                         )
                     }
-                    HorizontalDivider()
+                    HorizontalDivider(color = AdSkipColors.Divider)
                 }
             }
         }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -90,18 +92,23 @@ fun HistoryTab(repo: AppRepository) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("7天历史(${history.size})") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("误判豁免(${suppressions.size})") })
+        TabRow(
+            selectedTabIndex = subTab,
+            containerColor = AdSkipColors.Canvas,
+            contentColor = AdSkipColors.Emerald,
+        ) {
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("7天历史(${history.size})", fontWeight = FontWeight.Medium) })
+            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("误判豁免(${suppressions.size})", fontWeight = FontWeight.Medium) })
         }
 
         if (subTab == 0) {
-            Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
                     placeholder = { Text("按 App / 包名 / 规则 / 失败原因筛选") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -114,60 +121,60 @@ fun HistoryTab(repo: AppRepository) {
                     Text(
                         "暂无符合条件的历史记录。识别命中（含执行成功、操作失败、反复重试未生效）都会自动保留 7 天，便于排查。",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = AdSkipColors.SlateMuted,
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(filteredHistory, key = { it.id }) { rec ->
                             val isProblem = rec.execOutcome != ExecutionOutcome.SUCCESS
-                            Card(
-                                colors = if (isProblem) {
-                                    CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f))
-                                } else {
-                                    CardDefaults.cardColors()
-                                },
+                            val (cardBg, cardBorder) = when (rec.execOutcome) {
+                                ExecutionOutcome.SUCCESS -> AdSkipColors.CardBg to AdSkipColors.CardBorder
+                                ExecutionOutcome.INEFFECTIVE -> Color(0xFFFFFBEB) to Color(0xFFFDE68A)
+                                ExecutionOutcome.ACTION_FAILED -> Color(0xFFFFF1F2) to Color(0xFFFECDD3)
+                            }
+                            val (badgeBg, badgeFg) = when (rec.execOutcome) {
+                                ExecutionOutcome.SUCCESS -> AdSkipColors.MintWash to AdSkipColors.Emerald
+                                ExecutionOutcome.INEFFECTIVE -> AdSkipColors.AmberBg to AdSkipColors.AmberText
+                                ExecutionOutcome.ACTION_FAILED -> AdSkipColors.RoseBg to AdSkipColors.RoseText
+                            }
+                            CleanCard(
+                                containerColor = cardBg,
+                                borderColor = cardBorder,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { inspectingRecord = rec },
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text("${rec.appName} (${rec.targetAppVersion})", fontWeight = FontWeight.SemiBold)
-                                        Text(formatTime(rec.timestamp), style = MaterialTheme.typography.bodySmall)
+                                        Text("${rec.appName} (${rec.targetAppVersion})", fontWeight = FontWeight.Bold, color = AdSkipColors.SlateTitle)
+                                        StatusBadge(text = rec.execOutcome.label, bgColor = badgeBg, textColor = badgeFg)
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            "规则: ${rec.moduleId} / ${rec.ruleId}",
+                                            "${rec.moduleId} · ${rec.ruleId}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = AdSkipColors.Emerald,
+                                            fontWeight = FontWeight.Medium,
                                         )
-                                        Text(
-                                            text = rec.execOutcome.label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = when (rec.execOutcome) {
-                                                ExecutionOutcome.SUCCESS -> MaterialTheme.colorScheme.primary
-                                                ExecutionOutcome.ACTION_FAILED -> MaterialTheme.colorScheme.error
-                                                ExecutionOutcome.INEFFECTIVE -> MaterialTheme.colorScheme.tertiary
-                                            },
-                                        )
+                                        Text(formatTime(rec.timestamp), style = MaterialTheme.typography.labelSmall, color = AdSkipColors.SlateMuted)
                                     }
-                                    Text("原因: ${rec.matchReason} · ${rec.actionType} ${rec.actionCoords}", style = MaterialTheme.typography.bodySmall)
+                                    Text("${rec.matchReason} · ${rec.actionType} ${rec.actionCoords}", style = MaterialTheme.typography.bodySmall, color = AdSkipColors.SlateBody)
                                     if (rec.failureDetail.isNotBlank()) {
                                         Text(
                                             "诊断: ${rec.failureDetail}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.error,
+                                            color = AdSkipColors.RoseText,
                                         )
                                     }
+                                    HorizontalDivider(color = AdSkipColors.Divider)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -181,11 +188,7 @@ fun HistoryTab(repo: AppRepository) {
                                         Text(
                                             statusLabel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (rec.feedbackStatus == FeedbackStatus.NORMAL) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            } else {
-                                                MaterialTheme.colorScheme.tertiary
-                                            },
+                                            color = if (rec.feedbackStatus == FeedbackStatus.NORMAL) AdSkipColors.SlateMuted else AdSkipColors.Teal,
                                         )
                                         TextButton(onClick = { inspectingRecord = rec }) {
                                             Text(if (isProblem) "上报失败" else "排查/补正")
@@ -198,40 +201,44 @@ fun HistoryTab(repo: AppRepository) {
                 }
             }
         } else {
-            Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "命中以下指纹的控件会被引擎 O(1) 自动放行，避免重复误触。可随时撤销。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = AdSkipColors.SlateMuted,
                 )
                 if (suppressions.isEmpty()) {
                     Text(
                         "暂无误识别放行规则。",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = AdSkipColors.SlateMuted,
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(suppressions, key = { it.id }) { sup ->
                             val (appName, _) = remember(sup.packageName) { repo.resolveAppMeta(sup.packageName) }
-                            Card(modifier = Modifier.fillMaxWidth()) {
+                            CleanCard(modifier = Modifier.fillMaxWidth()) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(15.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("$appName · ${sup.ruleId}", fontWeight = FontWeight.SemiBold)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("$appName · ${sup.ruleId}", fontWeight = FontWeight.Bold, color = AdSkipColors.SlateTitle)
                                         Text(
                                             "id=${sup.viewId.ifEmpty { "-" }} txt=${sup.normalizedText.ifEmpty { "-" }} box=${sup.quantizedBounds.ifEmpty { "-" }}",
                                             style = MaterialTheme.typography.bodySmall,
+                                            color = AdSkipColors.SlateBody,
                                         )
                                         if (sup.note.isNotBlank()) {
-                                            Text(sup.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(sup.note, style = MaterialTheme.typography.bodySmall, color = AdSkipColors.SlateMuted)
                                         }
                                     }
-                                    OutlinedButton(onClick = { repo.deleteSuppression(sup.id) }) { Text("撤销") }
+                                    OutlinedButton(
+                                        onClick = { repo.deleteSuppression(sup.id) },
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) { Text("撤销") }
                                 }
                             }
                         }
