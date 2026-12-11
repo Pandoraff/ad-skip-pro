@@ -392,7 +392,7 @@ fun HomeTab(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(104.dp))
     }
 }
 

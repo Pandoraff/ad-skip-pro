@@ -66,6 +66,7 @@ class FloatingBallService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         ensureChannel()
         startForeground(NOTIF_ID, buildNotification())
@@ -81,6 +82,7 @@ class FloatingBallService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         collapseFanMenu(animated = false)
@@ -360,11 +362,14 @@ class FloatingBallService : Service() {
 
     private fun finishCollapseImmediate() {
         menuExpanded = false
-        detachView(fanOverlay)
+        val overlay = fanOverlay
         fanOverlay = null
+        if (overlay != null) {
+            runCatching { wm.removeViewImmediate(overlay) }
+                .onFailure { detachView(overlay) }
+        }
         replaceBackdropBitmap(null)
-        // 水滴融回后恢复侧边条显示
-        handleHitArea?.visibility = View.VISIBLE
+        // 水滴融回后仅在非本 App 前台且开启侧边条时恢复显示，避免叠加重影
         updateHandleAppearance()
     }
 
@@ -373,11 +378,12 @@ class FloatingBallService : Service() {
         val bar = handleBar ?: return
         val lp = handleParams ?: return
         val prefs = AdSkipApp.instance.repository.prefs
-        val visible = prefs.floatingBallEnabled
+        val visible = prefs.floatingBallEnabled && !isAppForeground
         val enabled = prefs.adSkipEnabled
 
         if (!visible) {
             if (menuExpanded) collapseFanMenu(animated = false)
+            hit.visibility = View.GONE
             hit.alpha = 0f
             lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -386,6 +392,8 @@ class FloatingBallService : Service() {
             return
         }
 
+        // 扇面展开或收起动画期间保持原侧边条隐身，绝不提前露出双层侧边条
+        hit.visibility = if (menuExpanded) View.INVISIBLE else View.VISIBLE
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         hit.alpha = (prefs.ballAlpha / 100f).coerceIn(0.25f, 1f)
         bar.setVisualState(enabled = enabled, dockedRight = dockedRight)
@@ -535,6 +543,27 @@ class FloatingBallService : Service() {
         private const val CHANNEL_ID = "ad_skip_pro_fgs"
         private const val NOTIF_ID = 2001
         const val ACTION_CAPTURE_MISSED = "com.adskip.pro.ACTION_CAPTURE_MISSED"
+
+        @Volatile
+        private var instance: FloatingBallService? = null
+
+        @Volatile
+        var isAppForeground: Boolean = false
+            private set
+
+        /** 净跃主界面进入前台时自动隐藏侧边条，切出到其他应用或桌面时自动恢复 */
+        fun setAppForeground(context: Context, foreground: Boolean) {
+            isAppForeground = foreground
+            val running = instance
+            if (running != null) {
+                running.mainHandler.post { running.updateHandleAppearance() }
+            } else if (!foreground) {
+                val prefs = AdSkipApp.instance.repository.prefs
+                if (Settings.canDrawOverlays(context) && (prefs.floatingBallEnabled || prefs.debugOverlayEnabled)) {
+                    startOrUpdate(context)
+                }
+            }
+        }
 
         fun startOrUpdate(context: Context) {
             val intent = Intent(context, FloatingBallService::class.java)

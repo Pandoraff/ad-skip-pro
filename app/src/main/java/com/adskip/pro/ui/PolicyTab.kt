@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -96,7 +97,10 @@ fun PolicyTab(repo: AppRepository) {
                         }
                     }
 
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 104.dp),
+                    ) {
                         items(dedicatedPolicies, key = { it.packageName }) { policy ->
                             val (appName, _) = remember(policy.packageName) { repo.resolveAppMeta(policy.packageName) }
                             TonalCard(
@@ -162,7 +166,10 @@ fun PolicyTab(repo: AppRepository) {
                         }
                     }
 
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 104.dp),
+                    ) {
                         items(bypassPolicies, key = { it.packageName }) { policy ->
                             val (appName, _) = remember(policy.packageName) { repo.resolveAppMeta(policy.packageName) }
                             TonalCard(modifier = Modifier.fillMaxWidth()) {
@@ -340,6 +347,7 @@ private fun GenericRuleConfigSection(repo: AppRepository) {
                 )
             }
         }
+        Spacer(Modifier.height(104.dp))
     }
 }
 

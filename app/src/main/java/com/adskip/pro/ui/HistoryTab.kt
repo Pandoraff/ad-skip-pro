@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -124,7 +125,10 @@ fun HistoryTab(repo: AppRepository) {
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 104.dp),
+                    ) {
                         items(filteredHistory, key = { it.id }) { rec ->
                             val isProblem = rec.execOutcome != ExecutionOutcome.SUCCESS
                             val cardBg = when (rec.execOutcome) {
@@ -210,7 +214,10 @@ fun HistoryTab(repo: AppRepository) {
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 104.dp),
+                    ) {
                         items(suppressions, key = { it.id }) { sup ->
                             val (appName, _) = remember(sup.packageName) { repo.resolveAppMeta(sup.packageName) }
                             TonalCard(modifier = Modifier.fillMaxWidth()) {

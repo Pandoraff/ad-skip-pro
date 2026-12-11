@@ -9,9 +9,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
@@ -22,25 +23,28 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import com.adskip.pro.service.FloatingBallService
 import com.adskip.pro.service.KeepAliveManager
 import com.adskip.pro.ui.AdSkipProTheme
 import com.adskip.pro.ui.HistoryTab
 import com.adskip.pro.ui.HomeTab
+import com.adskip.pro.ui.LiquidGlassBottomBar
+import com.adskip.pro.ui.LiquidNavItem
 import com.adskip.pro.ui.MissedAdReportDialog
 import com.adskip.pro.ui.PolicyTab
 import com.adskip.pro.ui.SettingsTab
@@ -66,9 +70,32 @@ class MainActivity : ComponentActivity() {
         val repo = AdSkipApp.instance.repository
         setContent {
             AdSkipProTheme {
-                Scaffold(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    topBar = {
+                val contentLayer = rememberGraphicsLayer()
+                val navItems = remember {
+                    listOf(
+                        LiquidNavItem("首页", Icons.Rounded.Home, Icons.Outlined.Home),
+                        LiquidNavItem("策略", Icons.Rounded.Tune, Icons.Outlined.Tune),
+                        LiquidNavItem("历史", Icons.Rounded.History, Icons.Outlined.History),
+                        LiquidNavItem("设置", Icons.Rounded.Settings, Icons.Outlined.Settings),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface),
+                ) {
+                    // 底层页面内容录制到 GPU GraphicsLayer，供悬浮液态玻璃底栏 120fps 实时折射
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithContent {
+                                contentLayer.record {
+                                    this@drawWithContent.drawContent()
+                                }
+                                drawLayer(contentLayer)
+                            },
+                    ) {
                         TopAppBar(
                             colors = TopAppBarDefaults.topAppBarColors(
                                 containerColor = MaterialTheme.colorScheme.surface,
@@ -87,78 +114,33 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                         )
-                    },
-                    bottomBar = {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ) {
-                            NavigationBarItem(
-                                selected = activeTab == 0,
-                                onClick = { activeTab = 0 },
-                                icon = {
-                                    Icon(
-                                        if (activeTab == 0) Icons.Rounded.Home else Icons.Outlined.Home,
-                                        contentDescription = "首页",
-                                    )
-                                },
-                                label = { Text("首页") },
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == 1,
-                                onClick = { activeTab = 1 },
-                                icon = {
-                                    Icon(
-                                        if (activeTab == 1) Icons.Rounded.Tune else Icons.Outlined.Tune,
-                                        contentDescription = "策略",
-                                    )
-                                },
-                                label = { Text("策略") },
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == 2,
-                                onClick = { activeTab = 2 },
-                                icon = {
-                                    Icon(
-                                        if (activeTab == 2) Icons.Rounded.History else Icons.Outlined.History,
-                                        contentDescription = "历史",
-                                    )
-                                },
-                                label = { Text("历史") },
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == 3,
-                                onClick = { activeTab = 3 },
-                                icon = {
-                                    Icon(
-                                        if (activeTab == 3) Icons.Rounded.Settings else Icons.Outlined.Settings,
-                                        contentDescription = "设置",
-                                    )
-                                },
-                                label = { Text("设置") },
-                            )
-                        }
-                    },
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
-                    ) {
-                        when (activeTab) {
-                            0 -> HomeTab(
-                                repo = repo,
-                                refreshTick = refreshTick,
-                                onRequestNotificationPerm = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                },
-                            )
-                            1 -> PolicyTab(repo = repo)
-                            2 -> HistoryTab(repo = repo)
-                            else -> SettingsTab(repo = repo)
+
+                        Box(modifier = Modifier.weight(1f)) {
+                            when (activeTab) {
+                                0 -> HomeTab(
+                                    repo = repo,
+                                    refreshTick = refreshTick,
+                                    onRequestNotificationPerm = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    },
+                                )
+                                1 -> PolicyTab(repo = repo)
+                                2 -> HistoryTab(repo = repo)
+                                else -> SettingsTab(repo = repo)
+                            }
                         }
                     }
+
+                    // 悬浮连续平滑 Apple 液态玻璃底部导航栏
+                    LiquidGlassBottomBar(
+                        items = navItems,
+                        selectedIndex = activeTab,
+                        onSelect = { activeTab = it },
+                        backdropLayer = contentLayer,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
 
                     missedReportToShow?.let { pending ->
                         MissedAdReportDialog(
@@ -183,6 +165,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshTick++
+        // 进入净跃主界面自动隐藏侧边悬浮条
+        FloatingBallService.setAppForeground(this, true)
         KeepAliveManager.restoreNow(this)
         val repo = AdSkipApp.instance.repository
         repo.flushPendingReportsAsync()
@@ -190,6 +174,12 @@ class MainActivity : ComponentActivity() {
         if (Settings.canDrawOverlays(this) && (prefs.floatingBallEnabled || prefs.debugOverlayEnabled)) {
             FloatingBallService.startOrUpdate(this)
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // 离开净跃主界面时自动恢复侧边液态玻璃细条
+        FloatingBallService.setAppForeground(this, false)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

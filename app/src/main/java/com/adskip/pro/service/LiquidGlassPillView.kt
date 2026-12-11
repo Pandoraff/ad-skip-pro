@@ -322,10 +322,11 @@ class LiquidGlassFanView(
         val p = expandProgress.coerceIn(0f, 1f)
         val collapsing = animPhase == AnimPhase.COLLAPSING
 
-        // 1) 侧边条源水滴：与 LiquidGlassHandleView 的 7dp×44dp 精确对齐，展开初段微胀随后在 0.18..0.60 平滑消融
+        // 1) 侧边条源水滴：仅在「展开」初段承接 7dp×44dp 侧边条并微胀消融；
+        //    「收起」时不再提前生成独立锚点条，而是由 4 枚气泡直接汇入中心融合成一条 7dp×44dp 液态条，避免提前出现多余一层侧边条
         anchorCurX = anchorX
         anchorCurY = anchorY
-        if (p < 0.62f) {
+        if (!collapsing && p < 0.62f) {
             val swell = smoothstep(0f, 0.18f, p) * (1f - smoothstep(0.18f, 0.60f, p))
             val vanish = 1f - smoothstep(0.18f, 0.60f, p)
             anchorCurHalfW = (dp(3.5f) * vanish + dp(5.8f) * swell).coerceAtLeast(0f)
@@ -335,11 +336,11 @@ class LiquidGlassFanView(
             anchorCurHalfH = 0f
         }
 
-        // 2) 水滴分裂表面张力融合半径（Metaball smin）：中段形成柔顺液态拉丝桥，分离后自然断颈成 4 枚独立气泡
-        curMergeK = dp(27f) * (1f - smoothstep(0.24f, 0.80f, p))
-        curGlobalAlpha = smoothstep(0.0f, 0.08f, p).coerceAtLeast(if (p > 0f) 0.85f else 0f)
+        // 2) 水滴分裂/融回表面张力融合半径（钟形曲线：两端 p=0 与 p>=0.80 皆归零，中段拉出柔顺液态颈，收起终点无膨胀重影）
+        curMergeK = dp(26f) * smoothstep(0.02f, 0.22f, p) * (1f - smoothstep(0.28f, 0.80f, p))
+        curGlobalAlpha = smoothstep(0.0f, 0.06f, p).coerceAtLeast(if (p > 0f) 0.90f else 0f)
 
-        // 3) 4 枚气泡从侧边条精确中心水滴分裂而出（中段两枚微先行，上下两枚紧随拉丝展开）
+        // 3) 4 枚气泡从侧边条精确中心水滴分裂而出 / 收起时反向汇入成单条 7dp×44dp 侧边条
         val delays = floatArrayOf(0.06f, 0.0f, 0.0f, 0.06f)
         var minX = Float.POSITIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
@@ -357,19 +358,20 @@ class LiquidGlassFanView(
             val d = if (collapsing) 0f else delays[i]
             val u = ((p - d) / (1f - d)).coerceIn(0f, 1f)
             val posT = if (collapsing) smoothstep(0f, 1f, u) else dropletOutSpring(u)
-            val sizeT = easeOutCubic(u)
+            val sizeT = if (collapsing) smoothstep(0f, 1f, u) else easeOutCubic(u)
 
-            // 沿平滑弧线从侧边条中心滑出
+            // 沿平滑弧线从侧边条中心滑出/汇回
             val dx = targetX[i] - anchorX
             val dy = targetY[i] - anchorY
             val bowX = (if (dockedRight) -dp(10f) else dp(10f)) * (4f * u * (1f - u)) * (if (i == 0 || i == 3) 1f else 0.35f)
             curX[i] = anchorX + dx * posT + bowX
             curY[i] = anchorY + dy * posT
 
-            // 水滴张力拉伸：从竖向微水滴平滑膨大为饱满液态胶囊
+            // 收起终点精确汇合为 7dp×44dp（halfW=3.5dp, halfH=22dp）与真实侧边条无缝交接
             val scale = curScale[i]
+            val startHalfH = if (collapsing) dp(22.0f) else dp(11.5f)
             val hw = lerp(dp(3.5f), pillHalfW, sizeT) * scale
-            val hh = lerp(dp(11.5f), pillHalfH, sizeT) * scale
+            val hh = lerp(startHalfH, pillHalfH, sizeT) * scale
             curHalfW[i] = hw
             curHalfH[i] = hh
 
