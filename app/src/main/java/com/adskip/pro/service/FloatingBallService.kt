@@ -8,21 +8,25 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -37,28 +41,32 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * 侧边隐形细条（Edge Handle）+ 极简快捷菜单 + 调试浮层 + 前台保活服务：
- * - 平时自动吸附屏幕左/右边缘，仅露出 4dp×38dp 半透明胶囊细条，不遮挡画面；
- * - 单击细条：展开/收起极简快捷菜单（暂停/开启、抓取漏判、打开主页）；
- * - 长按细条：一键抓取当前前台「漏识别广告」脱敏快照并拉起上报；
- * - 双击细条：快速返回主界面；
- * - 拖动抬手：自动吸附到最近的左侧或右侧屏幕边缘。
+ * 侧边隐形细条（Edge Handle）+ 弧形扇面真毛玻璃气泡菜单 + 调试浮层 + 前台保活服务：
+ * - 平时自动吸附屏幕左/右边缘，仅露出 4dp×38dp 半透明胶囊细条；
+ * - 单击细条：以弧形扇面在细条侧边周围展开 4 枚 2 字带图标的真毛玻璃气泡（暂停/开启、漏判、调试、主页）；
+ * - 点击屏幕其他任意区域：立刻收起扇面菜单；
+ * - 长按细条：直接一键抓取漏识别广告；双击细条：快速打开主页。
  */
 class FloatingBallService : Service() {
 
+    private data class FanAction(
+        val label: String,
+        val iconRes: Int,
+        val highlighted: Boolean = false,
+        val onClick: () -> Unit,
+    )
+
     private lateinit var wm: WindowManager
-    private var rootContainer: LinearLayout? = null
     private var handleHitArea: FrameLayout? = null
     private var handleBar: View? = null
-    private var menuContainer: LinearLayout? = null
-    private var toggleMenuBtn: TextView? = null
-    private var ballParams: WindowManager.LayoutParams? = null
+    private var handleParams: WindowManager.LayoutParams? = null
+
+    private var dismissScrim: View? = null
+    private val fanPillViews = mutableListOf<View>()
     private var debugView: TextView? = null
 
     private var dockedRight = true
     private var menuExpanded = false
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val autoCollapseRunnable = Runnable { setMenuExpanded(false) }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -80,14 +88,12 @@ class FloatingBallService : Service() {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
-        detachView(rootContainer)
+        collapseFanMenu()
+        detachView(handleHitArea)
         detachView(debugView)
-        rootContainer = null
         handleHitArea = null
         handleBar = null
-        menuContainer = null
         debugView = null
         super.onDestroy()
     }
@@ -115,59 +121,8 @@ class FloatingBallService : Service() {
         val prefs = AdSkipApp.instance.repository.prefs
         val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 
-        if (rootContainer == null) {
-            val root = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            }
-
-            // 1) 极简快捷微菜单（点击细条展开，默认隐藏）
-            val menu = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                visibility = View.GONE
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-                elevation = dp(8).toFloat()
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(14).toFloat()
-                    setColor(Color.parseColor("#EB18181B"))
-                }
-            }
-
-            val toggleBtn = createMenuChip("暂停跳过") {
-                val p = AdSkipApp.instance.repository.prefs
-                p.adSkipEnabled = !p.adSkipEnabled
-                setMenuExpanded(false)
-                updateHandleAppearance()
-                Toast.makeText(
-                    this,
-                    if (p.adSkipEnabled) "已开启自动跳过" else "已暂停自动跳过",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-            val missedBtn = createMenuChip("抓取漏判") {
-                setMenuExpanded(false)
-                val ok = AdSkipAccessibilityService.instance?.captureMissedAdAndOpenReport() == true
-                if (!ok) {
-                    Toast.makeText(this, "未检测到可抓取的前台应用，正在打开主页", Toast.LENGTH_SHORT).show()
-                    openMain()
-                }
-            }
-            val homeBtn = createMenuChip("打开主页") {
-                setMenuExpanded(false)
-                openMain()
-            }
-
-            menu.addView(toggleBtn)
-            menu.addView(createMenuDivider())
-            menu.addView(missedBtn)
-            menu.addView(createMenuDivider())
-            menu.addView(homeBtn)
-
-            // 2) 侧边隐形细条（18dp×52dp 透明触控热区，内含 4dp×38dp 胶囊细条）
+        if (handleHitArea == null) {
             val hitArea = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(18), dp(52))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
             val bar = View(this)
@@ -178,19 +133,10 @@ class FloatingBallService : Service() {
                 },
             )
 
-            root.addView(
-                menu,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { marginEnd = dp(6) },
-            )
-            root.addView(hitArea)
-
-            val screenW = resources.displayMetrics.widthPixels
+            val (screenW, _) = currentScreenSize()
             val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                dp(18),
+                dp(52),
                 overlayType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
@@ -200,14 +146,11 @@ class FloatingBallService : Service() {
                 y = dp(260)
             }
 
-            bindHandleTouch(hitArea, root, lp)
-            runCatching { wm.addView(root, lp) }
-            rootContainer = root
+            bindHandleTouch(hitArea, lp)
+            runCatching { wm.addView(hitArea, lp) }
             handleHitArea = hitArea
             handleBar = bar
-            menuContainer = menu
-            toggleMenuBtn = toggleBtn
-            ballParams = lp
+            handleParams = lp
         }
         updateHandleAppearance()
 
@@ -245,99 +188,250 @@ class FloatingBallService : Service() {
         }
     }
 
-    private fun createMenuChip(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
-        this.text = text
-        setTextColor(Color.parseColor("#F4F4F5"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        gravity = Gravity.CENTER
-        setPadding(dp(14), dp(9), dp(14), dp(9))
-        setOnClickListener { onClick() }
-    }
+    private fun expandFanMenu() {
+        if (menuExpanded) return
+        if (!Settings.canDrawOverlays(this)) return
+        val hLp = handleParams ?: return
+        menuExpanded = true
 
-    private fun createMenuDivider(): View = View(this).apply {
-        setBackgroundColor(Color.parseColor("#1FFFFFFF"))
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
-            marginStart = dp(10)
-            marginEnd = dp(10)
+        val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        val (screenW, screenH) = currentScreenSize()
+
+        // 1) 全屏透明底层拦截层：点击屏幕任意其他地方时立刻收起扇面菜单
+        val scrim = View(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            setOnTouchListener { _, ev ->
+                if (ev.action == MotionEvent.ACTION_DOWN) {
+                    collapseFanMenu()
+                }
+                true
+            }
+        }
+        val scrimLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        runCatching { wm.addView(scrim, scrimLp) }
+        dismissScrim = scrim
+
+        // 2) 4 枚 2 字带图标的真毛玻璃胶囊气泡，围绕细条以弧度扇形排布
+        val prefs = AdSkipApp.instance.repository.prefs
+        val actions = listOf(
+            FanAction(
+                label = if (prefs.adSkipEnabled) "暂停" else "开启",
+                iconRes = if (prefs.adSkipEnabled) R.drawable.ic_menu_pause else R.drawable.ic_menu_play,
+                highlighted = !prefs.adSkipEnabled,
+            ) {
+                prefs.adSkipEnabled = !prefs.adSkipEnabled
+                collapseFanMenu()
+                updateHandleAppearance()
+                Toast.makeText(
+                    this,
+                    if (prefs.adSkipEnabled) "已开启自动跳过" else "已暂停自动跳过",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            FanAction(
+                label = "漏判",
+                iconRes = R.drawable.ic_menu_bug,
+            ) {
+                collapseFanMenu()
+                val ok = AdSkipAccessibilityService.instance?.captureMissedAdAndOpenReport() == true
+                if (!ok) {
+                    Toast.makeText(this, "未检测到可抓取的前台应用，正在打开主页", Toast.LENGTH_SHORT).show()
+                    openMain()
+                }
+            },
+            FanAction(
+                label = "调试",
+                iconRes = R.drawable.ic_menu_terminal,
+                highlighted = prefs.debugOverlayEnabled,
+            ) {
+                prefs.debugOverlayEnabled = !prefs.debugOverlayEnabled
+                debugView?.visibility = if (prefs.debugOverlayEnabled) View.VISIBLE else View.GONE
+                collapseFanMenu()
+                Toast.makeText(
+                    this,
+                    if (prefs.debugOverlayEnabled) "已开启调试浮层" else "已关闭调试浮层",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            FanAction(
+                label = "主页",
+                iconRes = R.drawable.ic_menu_home,
+            ) {
+                collapseFanMenu()
+                openMain()
+            },
+        )
+
+        val pillW = dp(92)
+        val pillH = dp(42)
+        val anchorCenterY = (hLp.y + dp(26)).coerceIn(dp(116), (screenH - dp(116)).coerceAtLeast(dp(116)))
+
+        // 扇形弧度排布：上下两枚略微贴近边缘，中间两枚向外弧形凸出，形成优雅弧面
+        val arcOffsets = listOf(
+            dp(20) to -dp(81),
+            dp(38) to -dp(27),
+            dp(38) to dp(27),
+            dp(20) to dp(81),
+        )
+
+        actions.forEachIndexed { idx, action ->
+            val (radialFromEdge, dy) = arcOffsets[idx]
+            val pillX = if (dockedRight) {
+                (screenW - radialFromEdge - pillW).coerceAtLeast(dp(8))
+            } else {
+                radialFromEdge.coerceAtMost((screenW - pillW - dp(8)).coerceAtLeast(0))
+            }
+            val pillY = (anchorCenterY + dy - pillH / 2).coerceIn(dp(28), (screenH - pillH - dp(28)).coerceAtLeast(dp(28)))
+
+            val pillView = buildGlassPillView(action, pillH)
+            val pillLp = WindowManager.LayoutParams(
+                pillW,
+                pillH,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = pillX
+                y = pillY
+                // Android 12+ 原生硬件背景高斯模糊（真实毛玻璃效果）
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    blurBehindRadius = dp(18)
+                }
+            }
+
+            // 弹性弧面展开入场动画
+            val startShiftX = if (dockedRight) dp(20).toFloat() else -dp(20).toFloat()
+            pillView.alpha = 0f
+            pillView.scaleX = 0.72f
+            pillView.scaleY = 0.72f
+            pillView.translationX = startShiftX
+
+            runCatching { wm.addView(pillView, pillLp) }
+            fanPillViews.add(pillView)
+
+            pillView.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationX(0f)
+                .setStartDelay(idx * 24L)
+                .setDuration(200L)
+                .setInterpolator(OvershootInterpolator(1.15f))
+                .start()
         }
     }
 
-    private fun setMenuExpanded(expanded: Boolean) {
-        menuExpanded = expanded
-        val root = rootContainer ?: return
-        val menu = menuContainer ?: return
-        val hit = handleHitArea ?: return
-        val lp = ballParams ?: return
+    private fun buildGlassPillView(action: FanAction, pillHeightPx: Int): View {
+        val radius = pillHeightPx / 2f
 
-        // 根据吸附在左侧还是右侧，动态调整菜单与细条的左右顺序，防止菜单超出屏幕
-        root.removeAllViews()
-        if (dockedRight) {
-            root.addView(
-                menu,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { marginEnd = dp(6) },
-            )
-            root.addView(hit)
-        } else {
-            root.addView(hit)
-            root.addView(
-                menu,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { marginStart = dp(6) },
+        // 底层：半透明磨砂暗玻璃渐变 + 柔和顶光玻璃描边
+        val baseGlass = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            if (action.highlighted) {
+                intArrayOf(Color.parseColor("#A8104B3E"), Color.parseColor("#C20C2926"))
+            } else {
+                intArrayOf(Color.parseColor("#9C2A3444"), Color.parseColor("#B8141A24"))
+            },
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setStroke(
+                dp(1),
+                if (action.highlighted) Color.parseColor("#8834D399") else Color.parseColor("#66FFFFFF"),
             )
         }
 
-        menu.visibility = if (expanded) View.VISIBLE else View.GONE
-        mainHandler.removeCallbacks(autoCollapseRunnable)
-        if (expanded) {
-            mainHandler.postDelayed(autoCollapseRunnable, 4_000L)
+        // 顶层：玻璃表面微弱反射高光渐变
+        val topSheen = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.parseColor("#33FFFFFF"), Color.parseColor("#08FFFFFF"), Color.parseColor("#00FFFFFF")),
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
         }
 
-        val screenW = resources.displayMetrics.widthPixels
-        if (dockedRight) {
-            // 展开时往左让出菜单宽度，收起时贴紧右边缘
-            val estWidth = if (expanded) dp(122) else dp(18)
-            lp.x = (screenW - estWidth).coerceAtLeast(0)
-        } else {
-            lp.x = 0
+        val glassBg = LayerDrawable(arrayOf(baseGlass, topSheen)).apply {
+            setLayerInset(1, dp(1), dp(1), dp(1), dp(1))
         }
-        runCatching { wm.updateViewLayout(root, lp) }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = glassBg
+            elevation = dp(8).toFloat()
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, view.height / 2f)
+                }
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+
+            val icon = ImageView(context).apply {
+                setImageResource(action.iconRes)
+                imageTintList = ColorStateList.valueOf(
+                    if (action.highlighted) Color.parseColor("#6EE7B7") else Color.parseColor("#E2E8F0"),
+                )
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            val label = TextView(context).apply {
+                text = action.label
+                setTextColor(if (action.highlighted) Color.parseColor("#ECFDF5") else Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(7), 0, 0, 0)
+            }
+            addView(icon, LinearLayout.LayoutParams(dp(18), dp(18)))
+            addView(label)
+
+            setOnClickListener { action.onClick() }
+        }
+    }
+
+    private fun collapseFanMenu() {
+        if (!menuExpanded && dismissScrim == null && fanPillViews.isEmpty()) return
+        menuExpanded = false
+        detachView(dismissScrim)
+        dismissScrim = null
+        fanPillViews.forEach { detachView(it) }
+        fanPillViews.clear()
     }
 
     private fun updateHandleAppearance() {
-        val root = rootContainer ?: return
+        val hit = handleHitArea ?: return
         val bar = handleBar ?: return
-        val lp = ballParams ?: return
+        val lp = handleParams ?: return
         val prefs = AdSkipApp.instance.repository.prefs
         val visible = prefs.floatingBallEnabled
         val enabled = prefs.adSkipEnabled
 
         if (!visible) {
-            // 保留透明不拦截触摸的保活窗口，防止国产 ROM 迅速挂起后台服务
-            root.alpha = 0f
-            setMenuExpanded(false)
+            collapseFanMenu()
+            hit.alpha = 0f
             lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            runCatching { wm.updateViewLayout(root, lp) }
+            runCatching { wm.updateViewLayout(hit, lp) }
             return
         }
 
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        root.alpha = (prefs.ballAlpha / 100f).coerceIn(0.15f, 1f)
-        toggleMenuBtn?.text = if (enabled) "暂停跳过" else "开启跳过"
+        hit.alpha = (prefs.ballAlpha / 100f).coerceIn(0.15f, 1f)
 
-        // 极简半透明中性细条：开启时柔白带极细暗边（深浅背景都清晰但不抢眼），暂停时淡灰
         bar.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(2).toFloat()
             if (enabled) {
-                setColor(Color.parseColor("#C8FFFFFF"))
+                setColor(Color.parseColor("#CCFFFFFF"))
                 setStroke(1, Color.parseColor("#44000000"))
             } else {
                 setColor(Color.parseColor("#7094A3B8"))
@@ -351,10 +445,10 @@ class FloatingBallService : Service() {
             marginStart = if (dockedRight) 0 else dp(2)
         }
 
-        runCatching { wm.updateViewLayout(root, lp) }
+        runCatching { wm.updateViewLayout(hit, lp) }
     }
 
-    private fun bindHandleTouch(hitArea: View, rootView: View, lp: WindowManager.LayoutParams) {
+    private fun bindHandleTouch(hitArea: View, lp: WindowManager.LayoutParams) {
         var downX = 0f
         var downY = 0f
         var startX = 0
@@ -363,7 +457,7 @@ class FloatingBallService : Service() {
         var lastTapAt = 0L
         val longPressRunnable = Runnable {
             if (!moved) {
-                setMenuExpanded(false)
+                collapseFanMenu()
                 val ok = AdSkipAccessibilityService.instance?.captureMissedAdAndOpenReport() == true
                 if (!ok) {
                     Toast.makeText(this, "正在打开主界面（未检测到可抓取的前台 App）", Toast.LENGTH_SHORT).show()
@@ -390,12 +484,12 @@ class FloatingBallService : Service() {
                     if (abs(dx) > 10 || abs(dy) > 10) {
                         moved = true
                         v.removeCallbacks(longPressRunnable)
-                        if (menuExpanded) setMenuExpanded(false)
+                        if (menuExpanded) collapseFanMenu()
                     }
                     if (moved) {
                         lp.x = startX + dx
                         lp.y = startY + dy
-                        runCatching { wm.updateViewLayout(rootView, lp) }
+                        runCatching { wm.updateViewLayout(v, lp) }
                     }
                     true
                 }
@@ -403,8 +497,7 @@ class FloatingBallService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.removeCallbacks(longPressRunnable)
                     if (moved) {
-                        // 抬手自动吸附到最近的左/右屏幕边缘
-                        val screenW = resources.displayMetrics.widthPixels
+                        val (screenW, _) = currentScreenSize()
                         dockedRight = ev.rawX >= screenW / 2f
                         lp.x = if (dockedRight) (screenW - dp(18)).coerceAtLeast(0) else 0
                         updateHandleAppearance()
@@ -412,11 +505,11 @@ class FloatingBallService : Service() {
                         val now = System.currentTimeMillis()
                         if (now - lastTapAt < 320L) {
                             lastTapAt = 0L
-                            setMenuExpanded(false)
+                            collapseFanMenu()
                             openMain()
                         } else {
                             lastTapAt = now
-                            setMenuExpanded(!menuExpanded)
+                            if (menuExpanded) collapseFanMenu() else expandFanMenu()
                         }
                     }
                     true
@@ -424,6 +517,16 @@ class FloatingBallService : Service() {
 
                 else -> false
             }
+        }
+    }
+
+    private fun currentScreenSize(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            b.width() to b.height()
+        } else {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
         }
     }
 
