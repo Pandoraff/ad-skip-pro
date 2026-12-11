@@ -353,6 +353,64 @@ class AdSkipAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * 为液态玻璃气泡菜单抓取当前屏幕底层画面（缩放至 0.5x 降低内存与 GPU 上传延迟），
+     * 仅在用户主动点击侧边细条展开扇面菜单时触发一次，收起时立即 recycle。
+     */
+    fun captureBackdropForLiquidGlass(onReady: (Bitmap?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onReady(null)
+            return
+        }
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                visionExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        var hwBitmap: Bitmap? = null
+                        var swBitmap: Bitmap? = null
+                        try {
+                            val buffer = screenshot.hardwareBuffer
+                            hwBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                            buffer.close()
+                            if (hwBitmap == null) {
+                                mainHandler.post { onReady(null) }
+                                return
+                            }
+                            swBitmap = toSoftwareSrgb(hwBitmap)
+                            val bmp = swBitmap ?: run {
+                                mainHandler.post { onReady(null) }
+                                return
+                            }
+                            val targetW = (bmp.width / 2).coerceAtLeast(1)
+                            val targetH = (bmp.height / 2).coerceAtLeast(1)
+                            val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+                            if (scaled !== bmp) {
+                                runCatching { bmp.recycle() }
+                                swBitmap = null
+                            }
+                            mainHandler.post { onReady(scaled) }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "captureBackdropForLiquidGlass failed", t)
+                            mainHandler.post { onReady(null) }
+                        } finally {
+                            runCatching { swBitmap?.recycle() }
+                            runCatching { hwBitmap?.recycle() }
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        mainHandler.post { onReady(null) }
+                    }
+                },
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "captureBackdropForLiquidGlass exception", t)
+            mainHandler.post { onReady(null) }
+        }
+    }
+
+    /**
      * 一键抓取当前前台「漏识别广告」的脱敏结构快照，并拉起主界面上报弹窗。
      */
     fun captureMissedAdAndOpenReport(): Boolean {

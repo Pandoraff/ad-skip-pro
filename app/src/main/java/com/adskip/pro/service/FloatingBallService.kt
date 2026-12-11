@@ -8,26 +8,23 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.adskip.pro.AdSkipApp
@@ -41,10 +38,11 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * 侧边隐形细条（Edge Handle）+ 弧形扇面真毛玻璃气泡菜单 + 调试浮层 + 前台保活服务：
+ * 侧边隐形细条（Edge Handle）+ 弧形扇面 Apple 液态玻璃气泡菜单 + 调试浮层 + 前台保活服务：
  * - 平时自动吸附屏幕左/右边缘，仅露出 4dp×38dp 半透明胶囊细条；
- * - 单击细条：以弧形扇面在细条侧边周围展开 4 枚 2 字带图标的真毛玻璃气泡（暂停/开启、漏判、调试、主页）；
- * - 点击屏幕其他任意区域：立刻收起扇面菜单；
+ * - 单击细条：抓取底层实时画面后，在完全透明不模糊的画布上，以弧形扇面展开 4 枚 AGSL 液态玻璃气泡
+ *   （暂停/开启、漏判、调试、主页），仅气泡内部呈现真实折射、色散、局部柔光模糊与 135° 镜面高光；
+ * - 点击屏幕其他任意区域：立刻收起并释放截屏纹理内存；
  * - 长按细条：直接一键抓取漏识别广告；双击细条：快速打开主页。
  */
 class FloatingBallService : Service() {
@@ -61,12 +59,14 @@ class FloatingBallService : Service() {
     private var handleBar: View? = null
     private var handleParams: WindowManager.LayoutParams? = null
 
-    private var dismissScrim: View? = null
-    private val fanPillViews = mutableListOf<View>()
+    private var fanOverlay: FrameLayout? = null
+    private var fanBackdropBitmap: Bitmap? = null
+    private var expandingToken = 0L
     private var debugView: TextView? = null
 
     private var dockedRight = true
     private var menuExpanded = false
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -88,6 +88,7 @@ class FloatingBallService : Service() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         collapseFanMenu()
         detachView(handleHitArea)
@@ -188,17 +189,62 @@ class FloatingBallService : Service() {
         }
     }
 
-    private fun expandFanMenu() {
+    /** 先抓一张干净的底层屏幕快照用于液态玻璃实时折射，再一次性展开 4 枚扇形液态玻璃气泡（绝不模糊背景） */
+    private fun requestExpandFanMenu() {
         if (menuExpanded) return
         if (!Settings.canDrawOverlays(this)) return
-        val hLp = handleParams ?: return
+        val token = ++expandingToken
+        val svc = AdSkipAccessibilityService.instance
+        if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            showFanOverlay(null)
+            return
+        }
+
+        var shown = false
+        val fallback = Runnable {
+            if (!shown && token == expandingToken && !menuExpanded) {
+                shown = true
+                showFanOverlay(null)
+            }
+        }
+        mainHandler.postDelayed(fallback, 140L)
+
+        svc.captureBackdropForLiquidGlass { bmp ->
+            mainHandler.removeCallbacks(fallback)
+            if (token != expandingToken) {
+                runCatching { bmp?.recycle() }
+                return@captureBackdropForLiquidGlass
+            }
+            if (!shown && !menuExpanded) {
+                shown = true
+                showFanOverlay(bmp)
+            } else if (menuExpanded && bmp != null) {
+                // 若回退已先展开，拿到截图后无缝升级为真液态玻璃折射
+                replaceBackdropBitmap(bmp)
+                bindBackdropToPills(bmp)
+            } else {
+                runCatching { bmp?.recycle() }
+            }
+        }
+    }
+
+    private fun showFanOverlay(backdrop: Bitmap?) {
+        if (menuExpanded) {
+            runCatching { backdrop?.recycle() }
+            return
+        }
+        val hLp = handleParams ?: run {
+            runCatching { backdrop?.recycle() }
+            return
+        }
         menuExpanded = true
+        replaceBackdropBitmap(backdrop)
 
         val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         val (screenW, screenH) = currentScreenSize()
 
-        // 1) 全屏透明底层拦截层：点击屏幕任意其他地方时立刻收起扇面菜单
-        val scrim = View(this).apply {
+        // 单层全屏纯透明容器（绝不加 FLAG_BLUR_BEHIND，背景 100% 清晰；点击空白处立刻收起）
+        val container = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             setOnTouchListener { _, ev ->
@@ -208,17 +254,7 @@ class FloatingBallService : Service() {
                 true
             }
         }
-        val scrimLp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        )
-        runCatching { wm.addView(scrim, scrimLp) }
-        dismissScrim = scrim
 
-        // 2) 4 枚 2 字带图标的真毛玻璃胶囊气泡，围绕细条以弧度扇形排布
         val prefs = AdSkipApp.instance.repository.prefs
         val actions = listOf(
             FanAction(
@@ -269,16 +305,16 @@ class FloatingBallService : Service() {
             },
         )
 
-        val pillW = dp(92)
+        val pillW = dp(94)
         val pillH = dp(42)
-        val anchorCenterY = (hLp.y + dp(26)).coerceIn(dp(116), (screenH - dp(116)).coerceAtLeast(dp(116)))
+        val anchorCenterY = (hLp.y + dp(26)).coerceIn(dp(118), (screenH - dp(118)).coerceAtLeast(dp(118)))
 
-        // 扇形弧度排布：上下两枚略微贴近边缘，中间两枚向外弧形凸出，形成优雅弧面
+        // 围绕侧边细条呈弧度扇形排布：上下两枚略近边缘，中间两枚向内弧形展开
         val arcOffsets = listOf(
-            dp(20) to -dp(81),
-            dp(38) to -dp(27),
-            dp(38) to dp(27),
-            dp(20) to dp(81),
+            dp(22) to -dp(84),
+            dp(44) to -dp(28),
+            dp(44) to dp(28),
+            dp(22) to dp(84),
         )
 
         actions.forEachIndexed { idx, action ->
@@ -288,122 +324,80 @@ class FloatingBallService : Service() {
             } else {
                 radialFromEdge.coerceAtMost((screenW - pillW - dp(8)).coerceAtLeast(0))
             }
-            val pillY = (anchorCenterY + dy - pillH / 2).coerceIn(dp(28), (screenH - pillH - dp(28)).coerceAtLeast(dp(28)))
+            val pillY = (anchorCenterY + dy - pillH / 2).coerceIn(dp(32), (screenH - pillH - dp(32)).coerceAtLeast(dp(32)))
 
-            val pillView = buildGlassPillView(action, pillH)
-            val pillLp = WindowManager.LayoutParams(
-                pillW,
-                pillH,
-                overlayType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
+            val pillView = LiquidGlassPillView(
+                context = this,
+                labelText = action.label,
+                iconRes = action.iconRes,
+                highlighted = action.highlighted,
+                screenW = screenW,
+                screenH = screenH,
             ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = pillX
-                y = pillY
-                // Android 12+ 原生硬件背景高斯模糊（真实毛玻璃效果）
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                    blurBehindRadius = dp(18)
+                if (backdrop != null && !backdrop.isRecycled) {
+                    bindBackdrop(backdrop)
                 }
+                setOnClickListener { action.onClick() }
             }
 
-            // 弹性弧面展开入场动画
-            val startShiftX = if (dockedRight) dp(20).toFloat() else -dp(20).toFloat()
+            val lp = FrameLayout.LayoutParams(pillW, pillH, Gravity.TOP or Gravity.START).apply {
+                leftMargin = pillX
+                topMargin = pillY
+            }
+            container.addView(pillView, lp)
+
+            // 错峰弧面弹性展开动画
+            val startShiftX = if (dockedRight) dp(24).toFloat() else -dp(24).toFloat()
             pillView.alpha = 0f
             pillView.scaleX = 0.72f
             pillView.scaleY = 0.72f
             pillView.translationX = startShiftX
-
-            runCatching { wm.addView(pillView, pillLp) }
-            fanPillViews.add(pillView)
-
             pillView.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
                 .translationX(0f)
                 .setStartDelay(idx * 24L)
-                .setDuration(200L)
+                .setDuration(220L)
                 .setInterpolator(OvershootInterpolator(1.15f))
+                .withEndAction { pillView.invalidate() }
                 .start()
+        }
+
+        val overlayLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        runCatching { wm.addView(container, overlayLp) }
+        fanOverlay = container
+    }
+
+    private fun bindBackdropToPills(bmp: Bitmap) {
+        val container = fanOverlay ?: return
+        for (i in 0 until container.childCount) {
+            (container.getChildAt(i) as? LiquidGlassPillView)?.bindBackdrop(bmp)
         }
     }
 
-    private fun buildGlassPillView(action: FanAction, pillHeightPx: Int): View {
-        val radius = pillHeightPx / 2f
-
-        // 底层：半透明磨砂暗玻璃渐变 + 柔和顶光玻璃描边
-        val baseGlass = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            if (action.highlighted) {
-                intArrayOf(Color.parseColor("#A8104B3E"), Color.parseColor("#C20C2926"))
-            } else {
-                intArrayOf(Color.parseColor("#9C2A3444"), Color.parseColor("#B8141A24"))
-            },
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius
-            setStroke(
-                dp(1),
-                if (action.highlighted) Color.parseColor("#8834D399") else Color.parseColor("#66FFFFFF"),
-            )
-        }
-
-        // 顶层：玻璃表面微弱反射高光渐变
-        val topSheen = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#33FFFFFF"), Color.parseColor("#08FFFFFF"), Color.parseColor("#00FFFFFF")),
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius
-        }
-
-        val glassBg = LayerDrawable(arrayOf(baseGlass, topSheen)).apply {
-            setLayerInset(1, dp(1), dp(1), dp(1), dp(1))
-        }
-
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = glassBg
-            elevation = dp(8).toFloat()
-            clipToOutline = true
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, view.height / 2f)
-                }
-            }
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-
-            val icon = ImageView(context).apply {
-                setImageResource(action.iconRes)
-                imageTintList = ColorStateList.valueOf(
-                    if (action.highlighted) Color.parseColor("#6EE7B7") else Color.parseColor("#E2E8F0"),
-                )
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            val label = TextView(context).apply {
-                text = action.label
-                setTextColor(if (action.highlighted) Color.parseColor("#ECFDF5") else Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(7), 0, 0, 0)
-            }
-            addView(icon, LinearLayout.LayoutParams(dp(18), dp(18)))
-            addView(label)
-
-            setOnClickListener { action.onClick() }
+    private fun replaceBackdropBitmap(newBmp: Bitmap?) {
+        val old = fanBackdropBitmap
+        fanBackdropBitmap = newBmp
+        if (old != null && old !== newBmp) {
+            runCatching { old.recycle() }
         }
     }
 
     private fun collapseFanMenu() {
-        if (!menuExpanded && dismissScrim == null && fanPillViews.isEmpty()) return
+        expandingToken++
         menuExpanded = false
-        detachView(dismissScrim)
-        dismissScrim = null
-        fanPillViews.forEach { detachView(it) }
-        fanPillViews.clear()
+        detachView(fanOverlay)
+        fanOverlay = null
+        replaceBackdropBitmap(null)
     }
 
     private fun updateHandleAppearance() {
@@ -509,7 +503,7 @@ class FloatingBallService : Service() {
                             openMain()
                         } else {
                             lastTapAt = now
-                            if (menuExpanded) collapseFanMenu() else expandFanMenu()
+                            if (menuExpanded) collapseFanMenu() else requestExpandFanMenu()
                         }
                     }
                     true
