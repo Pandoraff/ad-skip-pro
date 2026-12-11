@@ -23,7 +23,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -38,28 +37,22 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * 侧边隐形细条（Edge Handle）+ 弧形扇面 Apple 液态玻璃气泡菜单 + 调试浮层 + 前台保活服务：
+ * 侧边隐形细条（Edge Handle）+ 水滴分裂 Apple 液态玻璃扇形气泡菜单 + 调试浮层 + 前台保活服务：
  * - 平时自动吸附屏幕左/右边缘，仅露出 4dp×38dp 半透明胶囊细条；
- * - 单击细条：抓取底层实时画面后，在完全透明不模糊的画布上，以弧形扇面展开 4 枚 AGSL 液态玻璃气泡
- *   （暂停/开启、漏判、调试、主页），仅气泡内部呈现真实折射、色散、局部柔光模糊与 135° 镜面高光；
- * - 点击屏幕其他任意区域：立刻收起并释放截屏纹理内存；
- * - 长按细条：直接一键抓取漏识别广告；双击细条：快速打开主页。
+ * - 单击细条：侧边条隐藏并从其精确屏幕中心以水滴分裂（AGSL Metaball）丝滑展开 4 枚液态玻璃气泡
+ *   （暂停/开启、漏判、调试、主页），全程实时逐帧采样底层画面折射无跳变，背景 100% 清晰；
+ * - 按住气泡拖拽手指：在相邻两枚气泡间连续渐变放大/缩小，间隔气泡不受影响，进入气泡选中阈值触发一次震动；
+ * - 点击屏幕其他空白处：4 枚气泡反向液态融回侧边条并恢复显示；
+ * - 长按细条：一键抓取漏识别广告；双击细条：快速打开主页。
  */
 class FloatingBallService : Service() {
-
-    private data class FanAction(
-        val label: String,
-        val iconRes: Int,
-        val highlighted: Boolean = false,
-        val onClick: () -> Unit,
-    )
 
     private lateinit var wm: WindowManager
     private var handleHitArea: FrameLayout? = null
     private var handleBar: View? = null
     private var handleParams: WindowManager.LayoutParams? = null
 
-    private var fanOverlay: FrameLayout? = null
+    private var fanOverlay: LiquidGlassFanView? = null
     private var fanBackdropBitmap: Bitmap? = null
     private var expandingToken = 0L
     private var debugView: TextView? = null
@@ -90,7 +83,7 @@ class FloatingBallService : Service() {
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
-        collapseFanMenu()
+        collapseFanMenu(animated = false)
         detachView(handleHitArea)
         detachView(debugView)
         handleHitArea = null
@@ -145,6 +138,9 @@ class FloatingBallService : Service() {
                 gravity = Gravity.TOP or Gravity.START
                 x = (screenW - dp(18)).coerceAtLeast(0)
                 y = dp(260)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
 
             bindHandleTouch(hitArea, lp)
@@ -189,7 +185,7 @@ class FloatingBallService : Service() {
         }
     }
 
-    /** 先抓一张干净的底层屏幕快照用于液态玻璃实时折射，再一次性展开 4 枚扇形液态玻璃气泡（绝不模糊背景） */
+    /** 先抓一张干净的底层屏幕快照用于液态玻璃实时折射，再从侧边条中心水滴分裂展开 4 枚液态玻璃气泡 */
     private fun requestExpandFanMenu() {
         if (menuExpanded) return
         if (!Settings.canDrawOverlays(this)) return
@@ -219,9 +215,8 @@ class FloatingBallService : Service() {
                 shown = true
                 showFanOverlay(bmp)
             } else if (menuExpanded && bmp != null) {
-                // 若回退已先展开，拿到截图后无缝升级为真液态玻璃折射
                 replaceBackdropBitmap(bmp)
-                bindBackdropToPills(bmp)
+                fanOverlay?.bindBackdrop(bmp)
             } else {
                 runCatching { bmp?.recycle() }
             }
@@ -243,125 +238,83 @@ class FloatingBallService : Service() {
         val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         val (screenW, screenH) = currentScreenSize()
 
-        // 单层全屏纯透明容器（绝不加 FLAG_BLUR_BEHIND，背景 100% 清晰；点击空白处立刻收起）
-        val container = FrameLayout(this).apply {
-            setBackgroundColor(Color.TRANSPARENT)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            setOnTouchListener { _, ev ->
-                if (ev.action == MotionEvent.ACTION_DOWN) {
-                    collapseFanMenu()
-                }
-                true
-            }
+        // 精确读取侧边细条在屏幕上的真实中心坐标（消除状态栏/挖孔屏坐标偏差）
+        val bar = handleBar
+        val barLoc = IntArray(2)
+        val anchorScreenX: Float
+        val anchorScreenY: Float
+        if (bar != null && bar.width > 0 && bar.height > 0) {
+            bar.getLocationOnScreen(barLoc)
+            anchorScreenX = barLoc[0] + bar.width * 0.5f
+            anchorScreenY = barLoc[1] + bar.height * 0.5f
+        } else {
+            anchorScreenX = if (dockedRight) (screenW - dp(4)).toFloat() else dp(4).toFloat()
+            anchorScreenY = (hLp.y + dp(26)).toFloat()
         }
 
         val prefs = AdSkipApp.instance.repository.prefs
         val actions = listOf(
-            FanAction(
+            FanMenuAction(
                 label = if (prefs.adSkipEnabled) "暂停" else "开启",
                 iconRes = if (prefs.adSkipEnabled) R.drawable.ic_menu_pause else R.drawable.ic_menu_play,
                 highlighted = !prefs.adSkipEnabled,
             ) {
                 prefs.adSkipEnabled = !prefs.adSkipEnabled
-                collapseFanMenu()
                 updateHandleAppearance()
+                collapseFanMenu(animated = true)
                 Toast.makeText(
                     this,
                     if (prefs.adSkipEnabled) "已开启自动跳过" else "已暂停自动跳过",
                     Toast.LENGTH_SHORT,
                 ).show()
             },
-            FanAction(
+            FanMenuAction(
                 label = "漏判",
                 iconRes = R.drawable.ic_menu_bug,
             ) {
-                collapseFanMenu()
+                collapseFanMenu(animated = false)
                 val ok = AdSkipAccessibilityService.instance?.captureMissedAdAndOpenReport() == true
                 if (!ok) {
                     Toast.makeText(this, "未检测到可抓取的前台应用，正在打开主页", Toast.LENGTH_SHORT).show()
                     openMain()
                 }
             },
-            FanAction(
+            FanMenuAction(
                 label = "调试",
                 iconRes = R.drawable.ic_menu_terminal,
                 highlighted = prefs.debugOverlayEnabled,
             ) {
                 prefs.debugOverlayEnabled = !prefs.debugOverlayEnabled
                 debugView?.visibility = if (prefs.debugOverlayEnabled) View.VISIBLE else View.GONE
-                collapseFanMenu()
+                collapseFanMenu(animated = true)
                 Toast.makeText(
                     this,
                     if (prefs.debugOverlayEnabled) "已开启调试浮层" else "已关闭调试浮层",
                     Toast.LENGTH_SHORT,
                 ).show()
             },
-            FanAction(
+            FanMenuAction(
                 label = "主页",
                 iconRes = R.drawable.ic_menu_home,
             ) {
-                collapseFanMenu()
+                collapseFanMenu(animated = false)
                 openMain()
             },
         )
 
-        val pillW = dp(94)
-        val pillH = dp(42)
-        val anchorCenterY = (hLp.y + dp(26)).coerceIn(dp(118), (screenH - dp(118)).coerceAtLeast(dp(118)))
-
-        // 围绕侧边细条呈弧度扇形排布：上下两枚略近边缘，中间两枚向内弧形展开
-        val arcOffsets = listOf(
-            dp(22) to -dp(84),
-            dp(44) to -dp(28),
-            dp(44) to dp(28),
-            dp(22) to dp(84),
+        val fanView = LiquidGlassFanView(
+            context = this,
+            actions = actions,
+            dockedRight = dockedRight,
+            anchorScreenX = anchorScreenX,
+            anchorScreenY = anchorScreenY,
+            screenW = screenW,
+            screenH = screenH,
+            onRequestDismiss = { collapseFanMenu(animated = true) },
+            onCollapseComplete = { finishCollapseImmediate() },
         )
-
-        actions.forEachIndexed { idx, action ->
-            val (radialFromEdge, dy) = arcOffsets[idx]
-            val pillX = if (dockedRight) {
-                (screenW - radialFromEdge - pillW).coerceAtLeast(dp(8))
-            } else {
-                radialFromEdge.coerceAtMost((screenW - pillW - dp(8)).coerceAtLeast(0))
-            }
-            val pillY = (anchorCenterY + dy - pillH / 2).coerceIn(dp(32), (screenH - pillH - dp(32)).coerceAtLeast(dp(32)))
-
-            val pillView = LiquidGlassPillView(
-                context = this,
-                labelText = action.label,
-                iconRes = action.iconRes,
-                highlighted = action.highlighted,
-                screenW = screenW,
-                screenH = screenH,
-            ).apply {
-                if (backdrop != null && !backdrop.isRecycled) {
-                    bindBackdrop(backdrop)
-                }
-                setOnClickListener { action.onClick() }
-            }
-
-            val lp = FrameLayout.LayoutParams(pillW, pillH, Gravity.TOP or Gravity.START).apply {
-                leftMargin = pillX
-                topMargin = pillY
-            }
-            container.addView(pillView, lp)
-
-            // 错峰弧面弹性展开动画
-            val startShiftX = if (dockedRight) dp(24).toFloat() else -dp(24).toFloat()
-            pillView.alpha = 0f
-            pillView.scaleX = 0.72f
-            pillView.scaleY = 0.72f
-            pillView.translationX = startShiftX
-            pillView.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .translationX(0f)
-                .setStartDelay(idx * 24L)
-                .setDuration(220L)
-                .setInterpolator(OvershootInterpolator(1.15f))
-                .withEndAction { pillView.invalidate() }
-                .start()
+        if (backdrop != null && !backdrop.isRecycled) {
+            fanView.bindBackdrop(backdrop)
         }
 
         val overlayLp = WindowManager.LayoutParams(
@@ -372,16 +325,17 @@ class FloatingBallService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
-        )
-        runCatching { wm.addView(container, overlayLp) }
-        fanOverlay = container
-    }
-
-    private fun bindBackdropToPills(bmp: Bitmap) {
-        val container = fanOverlay ?: return
-        for (i in 0 until container.childCount) {
-            (container.getChildAt(i) as? LiquidGlassPillView)?.bindBackdrop(bmp)
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
+
+        // 展开瞬间隐藏侧边条，由液态玻璃画布无缝承接侧边条水滴并分裂出 4 枚气泡
+        handleHitArea?.visibility = View.INVISIBLE
+        runCatching { wm.addView(fanView, overlayLp) }
+        fanOverlay = fanView
+        fanView.startExpandAnimation()
     }
 
     private fun replaceBackdropBitmap(newBmp: Bitmap?) {
@@ -392,12 +346,24 @@ class FloatingBallService : Service() {
         }
     }
 
-    private fun collapseFanMenu() {
+    private fun collapseFanMenu(animated: Boolean = false) {
         expandingToken++
+        val view = fanOverlay
+        if (animated && view != null) {
+            view.startCollapseAnimation()
+        } else {
+            finishCollapseImmediate()
+        }
+    }
+
+    private fun finishCollapseImmediate() {
         menuExpanded = false
         detachView(fanOverlay)
         fanOverlay = null
         replaceBackdropBitmap(null)
+        // 水滴融回后恢复侧边条显示
+        handleHitArea?.visibility = View.VISIBLE
+        updateHandleAppearance()
     }
 
     private fun updateHandleAppearance() {
@@ -409,7 +375,7 @@ class FloatingBallService : Service() {
         val enabled = prefs.adSkipEnabled
 
         if (!visible) {
-            collapseFanMenu()
+            if (menuExpanded) collapseFanMenu(animated = false)
             hit.alpha = 0f
             lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -451,7 +417,7 @@ class FloatingBallService : Service() {
         var lastTapAt = 0L
         val longPressRunnable = Runnable {
             if (!moved) {
-                collapseFanMenu()
+                collapseFanMenu(animated = false)
                 val ok = AdSkipAccessibilityService.instance?.captureMissedAdAndOpenReport() == true
                 if (!ok) {
                     Toast.makeText(this, "正在打开主界面（未检测到可抓取的前台 App）", Toast.LENGTH_SHORT).show()
@@ -478,7 +444,7 @@ class FloatingBallService : Service() {
                     if (abs(dx) > 10 || abs(dy) > 10) {
                         moved = true
                         v.removeCallbacks(longPressRunnable)
-                        if (menuExpanded) collapseFanMenu()
+                        if (menuExpanded) collapseFanMenu(animated = false)
                     }
                     if (moved) {
                         lp.x = startX + dx
@@ -499,11 +465,11 @@ class FloatingBallService : Service() {
                         val now = System.currentTimeMillis()
                         if (now - lastTapAt < 320L) {
                             lastTapAt = 0L
-                            collapseFanMenu()
+                            collapseFanMenu(animated = false)
                             openMain()
                         } else {
                             lastTapAt = now
-                            if (menuExpanded) collapseFanMenu() else requestExpandFanMenu()
+                            if (menuExpanded) collapseFanMenu(animated = true) else requestExpandFanMenu()
                         }
                     }
                     true

@@ -1,231 +1,790 @@
 package com.adskip.pro.service
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Outline
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.TypedValue
-import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewOutlineProvider
-import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+data class FanMenuAction(
+    val label: String,
+    val iconRes: Int,
+    val highlighted: Boolean = false,
+    val onClick: () -> Unit,
+)
 
 /**
- * Apple 液态玻璃胶囊气泡控件（移植自 https://github.com/rdev/liquid-glass-react 光学模型）：
- * - Android 13+ 使用 AGSL GPU RuntimeShader 对气泡内部底层画面执行：
- *   1) 胶囊 SDF 边缘凸透镜折射位移（只扭曲边缘弧面，中心保持清晰通透）；
- *   2) 边缘 RGB 色散（Chromatic Aberration，红绿蓝三通道差异折射）；
- *   3) 气泡内部局部柔光模糊 + 1.45× 色彩饱和度增强（不模糊气泡外的屏幕）；
- *   4) 135° 双层镜面高光玻璃边 + 顶光微弱折射高光；
- * - Android 12 及以下或无截图时平滑回退到高通透双层玻璃材质。
+ * 统一全屏 AGSL 液态玻璃扇形气泡画布（参考 rdev/liquid-glass-react 光学模型）：
+ * 1. 所有气泡与水滴分裂过程在同一帧率同步的 AGSL RuntimeShader 中实时渲染：
+ *    - 每一帧以真实屏幕坐标采样底层截图，展开/拖拽/收起全程折射连续丝滑，彻底消除结束瞬间的跳变；
+ *    - 通过平滑并集（Metaball smin SDF）实现从侧边细条精确中心「水滴分裂」出 4 枚液态玻璃气泡，
+ *      收起时再反向液态融合回侧边条；
+ * 2. 气泡外区域 100% 透明不模糊，仅气泡及水滴连接颈内部拥有凸透镜折射、RGB 边缘色散、局部柔光与 135° 高光；
+ * 3. Touch down 气泡后拖拽手指：
+ *    - 仅作用于手指所处的相邻两枚气泡区间，离触点越近越大、越远平滑恢复原尺寸，间隔气泡完全不受影响；
+ *    - 设定清晰选中阈值与防抖迟滞，跨入某枚气泡选中阈值时触发一次干脆震动并点亮玻璃高光；
+ *    - 松手时若处于某枚气泡选中阈值内则触发对应功能。
  */
-class LiquidGlassPillView(
+class LiquidGlassFanView(
     context: Context,
-    labelText: String,
-    iconRes: Int,
-    private val highlighted: Boolean = false,
+    private val actions: List<FanMenuAction>,
+    private val dockedRight: Boolean,
+    private val anchorScreenX: Float,
+    private val anchorScreenY: Float,
     private val screenW: Int,
     private val screenH: Int,
-) : FrameLayout(context) {
+    private val onRequestDismiss: () -> Unit,
+    private val onCollapseComplete: () -> Unit,
+) : View(context) {
 
+    private val density = resources.displayMetrics.density
+    private fun dp(value: Float): Float = value * density
+
+    private val pillW = dp(96f)
+    private val pillH = dp(42f)
+    private val pillHalfW = pillW * 0.5f
+    private val pillHalfH = pillH * 0.5f
+    private val iconSize = dp(17f)
+    private val iconTextGap = dp(6f)
+
+    // 选中阈值与防抖回滞（像素）
+    private val selectEnterThreshold = dp(6f)
+    private val selectExitThreshold = dp(10f)
+    private val touchDownCaptureThreshold = dp(14f)
+    private val maxDragScale = 1.18f
+
+    // 图标与文字画笔
+    private val iconDrawables: List<Drawable?> = actions.map { act ->
+        ContextCompat.getDrawable(context, act.iconRes)?.mutate()?.also { d ->
+            DrawableCompat.setTint(
+                d,
+                if (act.highlighted) Color.parseColor("#A7F3D0") else Color.WHITE,
+            )
+        }
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13.5f, resources.displayMetrics)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textAlign = Paint.Align.LEFT
+        setShadowLayer(dp(3.5f), 0f, dp(1f), Color.parseColor("#88000000"))
+    }
+    private val textMetrics = textPaint.fontMetrics
+
+    // AGSL 着色器 & 回退画笔
     private var backdropBitmap: Bitmap? = null
     private var backdropShader: BitmapShader? = null
     private var runtimeShader: RuntimeShader? = null
     private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rectF = RectF()
-    private val screenLoc = IntArray(2)
-    private var adaptiveDarkBoost = 0.22f
+    private val fallbackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fallbackStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
 
-    private val iconView: ImageView
-    private val labelView: TextView
+    // 坐标系与目标弧线排布
+    private val overlayScreenLoc = IntArray(2)
+    private var lastOverlayOriginX = Int.MIN_VALUE
+    private var lastOverlayOriginY = Int.MIN_VALUE
+    private var geometryReady = false
+    private var anchorX = 0f
+    private var anchorY = 0f
+    private val targetX = FloatArray(4)
+    private val targetY = FloatArray(4)
+    private val adaptiveDarkBoost = FloatArray(4) { 0.22f }
+
+    // 实时帧状态（供 AGSL shader 与文字图标绘制共用）
+    private var anchorCurX = 0f
+    private var anchorCurY = 0f
+    private var anchorCurHalfW = 0f
+    private var anchorCurHalfH = 0f
+    private val curX = FloatArray(4)
+    private val curY = FloatArray(4)
+    private val curHalfW = FloatArray(4)
+    private val curHalfH = FloatArray(4)
+    private val curContentAlpha = FloatArray(4)
+    private val curContentScale = FloatArray(4) { 1f }
+    private var curMergeK = 0f
+    private var curGlobalAlpha = 1f
+    private val glassBounds = RectF()
+    private val fallbackRect = RectF()
+
+    // 动画状态机
+    private enum class AnimPhase { EXPANDING, IDLE, COLLAPSING }
+    private var animPhase = AnimPhase.EXPANDING
+    private var animStartMs = 0L
+    private var animFromProgress = 0f
+    private var expandProgress = 0f
+    private var frameLoopScheduled = false
+    private var lastFrameMs = 0L
+
+    // 拖拽缩放与选中态（仅影响相邻两枚气泡区间，间隔气泡严格保持 1.0x）
+    private var isDraggingPills = false
+    private var selectedIndex = -1
+    private val curScale = FloatArray(4) { 1f }
+    private val targetScale = FloatArray(4) { 1f }
+    private val curSelectWeight = FloatArray(4) { 0f }
+    private val targetSelectWeight = FloatArray(4) { 0f }
+
+    private val frameRunnable = Runnable {
+        frameLoopScheduled = false
+        stepFrame()
+    }
 
     init {
-        setWillNotDraw(false)
-        clipToOutline = true
-        elevation = dp(10).toFloat()
-        outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, view.height / 2f)
-            }
-        }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-
-        // 默认回退透明玻璃底色（截图到达前或旧版系统使用）
-        background = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            if (highlighted) {
-                intArrayOf(Color.parseColor("#6610B981"), Color.parseColor("#77064E3B"))
-            } else {
-                intArrayOf(Color.parseColor("#4DFFFFFF"), Color.parseColor("#661A202C"))
-            },
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
-            setStroke(dp(1), Color.parseColor("#88FFFFFF"))
-        }
-
-        val contentRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        iconView = ImageView(context).apply {
-            setImageResource(iconRes)
-            imageTintList = ColorStateList.valueOf(
-                if (highlighted) Color.parseColor("#A7F3D0") else Color.WHITE,
-            )
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        labelView = TextView(context).apply {
-            text = labelText
-            setTextColor(if (highlighted) Color.parseColor("#ECFDF5") else Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setShadowLayer(dp(4).toFloat(), 0f, dp(1).toFloat(), Color.parseColor("#88000000"))
-            setPadding(dp(6), 0, 0, 0)
-        }
-        contentRow.addView(iconView, LinearLayout.LayoutParams(dp(17), dp(17)))
-        contentRow.addView(labelView)
-        addView(
-            contentRow,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
-        )
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runtimeShader = runCatching { RuntimeShader(LIQUID_GLASS_AGSL) }.getOrNull()
+            runtimeShader = runCatching { RuntimeShader(LIQUID_GLASS_FAN_AGSL) }.getOrNull()
         }
     }
 
-    /** 绑定底层实时画面，激活真液态玻璃折射 + 色散 + 局部毛玻璃 */
     fun bindBackdrop(bitmap: Bitmap) {
         if (bitmap.isRecycled) return
         backdropBitmap = bitmap
         backdropShader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        background = null
-        // 根据气泡下方区域的平均亮度自适应微调暗玻璃对比度，保证浅色网页/深色壁纸上文字都清晰通透
-        post {
+        if (geometryReady) {
             estimateBackdropLuminance(bitmap)
-            invalidate()
         }
         invalidate()
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.action) {
-            MotionEvent.ACTION_DOWN -> {
-                animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).start()
+    fun startExpandAnimation() {
+        animPhase = AnimPhase.EXPANDING
+        animStartMs = SystemClock.uptimeMillis()
+        animFromProgress = expandProgress
+        lastFrameMs = animStartMs
+        ensureFrameLoop()
+    }
+
+    fun startCollapseAnimation() {
+        if (animPhase == AnimPhase.COLLAPSING) return
+        isDraggingPills = false
+        selectedIndex = -1
+        for (i in 0 until 4) {
+            targetScale[i] = 1f
+            targetSelectWeight[i] = 0f
+        }
+        animPhase = AnimPhase.COLLAPSING
+        animStartMs = SystemClock.uptimeMillis()
+        animFromProgress = expandProgress
+        lastFrameMs = animStartMs
+        ensureFrameLoop()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(frameRunnable)
+        frameLoopScheduled = false
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            updateAnchorAndTargets(w, h)
+        }
+    }
+
+    private fun updateAnchorAndTargets(w: Int, h: Int) {
+        getLocationOnScreen(overlayScreenLoc)
+        lastOverlayOriginX = overlayScreenLoc[0]
+        lastOverlayOriginY = overlayScreenLoc[1]
+        anchorX = anchorScreenX - overlayScreenLoc[0]
+        anchorY = anchorScreenY - overlayScreenLoc[1]
+
+        // 严格以侧边细条的真实屏幕中心为弧形扇面中心（仅在贴近屏幕极顶/极底时做安全防裁切）
+        val safeMarginY = dp(122f)
+        val fanCenterY = anchorY.coerceIn(safeMarginY, (h - safeMarginY).coerceAtLeast(safeMarginY))
+
+        // 围绕侧边条中心呈优雅弧形扇面排布，相邻间距充裕便于拖拽缩放
+        val edgeInsets = floatArrayOf(dp(20f), dp(48f), dp(48f), dp(20f))
+        val offsetsY = floatArrayOf(-dp(90f), -dp(30f), dp(30f), dp(90f))
+
+        for (i in 0 until 4) {
+            val inset = edgeInsets[i]
+            targetX[i] = if (dockedRight) {
+                (w - inset - pillHalfW).coerceAtLeast(pillHalfW + dp(8f))
+            } else {
+                (inset + pillHalfW).coerceAtMost((w - pillHalfW - dp(8f)).coerceAtLeast(pillHalfW))
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+            targetY[i] = (fanCenterY + offsetsY[i]).coerceIn(
+                pillHalfH + dp(20f),
+                (h - pillHalfH - dp(20f)).coerceAtLeast(pillHalfH + dp(20f)),
+            )
+        }
+        geometryReady = true
+        backdropBitmap?.let { if (!it.isRecycled) estimateBackdropLuminance(it) }
+        recomputeLiveShapes()
+    }
+
+    private fun ensureFrameLoop() {
+        if (!frameLoopScheduled) {
+            frameLoopScheduled = true
+            postOnAnimation(frameRunnable)
+        }
+    }
+
+    private fun stepFrame() {
+        val now = SystemClock.uptimeMillis()
+        val dtSec = ((now - lastFrameMs).coerceIn(4L, 40L)) / 1000f
+        lastFrameMs = now
+
+        var keepRunning = false
+
+        when (animPhase) {
+            AnimPhase.EXPANDING -> {
+                val elapsed = (now - animStartMs).coerceAtLeast(0L)
+                val t = (elapsed.toFloat() / EXPAND_DURATION_MS).coerceIn(0f, 1f)
+                expandProgress = lerp(animFromProgress, 1f, t)
+                if (t >= 1f) {
+                    expandProgress = 1f
+                    animPhase = AnimPhase.IDLE
+                } else {
+                    keepRunning = true
+                }
+            }
+
+            AnimPhase.COLLAPSING -> {
+                val elapsed = (now - animStartMs).coerceAtLeast(0L)
+                val t = (elapsed.toFloat() / COLLAPSE_DURATION_MS).coerceIn(0f, 1f)
+                expandProgress = lerp(animFromProgress, 0f, t)
+                if (t >= 1f) {
+                    expandProgress = 0f
+                    recomputeLiveShapes()
+                    invalidate()
+                    onCollapseComplete()
+                    return
+                } else {
+                    keepRunning = true
+                }
+            }
+
+            AnimPhase.IDLE -> Unit
+        }
+
+        // 平滑弹簧插值更新每个气泡的拖拽缩放比例与选中高光权重
+        val scaleAlpha = 1f - exp(-22f * dtSec)
+        val selAlpha = 1f - exp(-20f * dtSec)
+        for (i in 0 until 4) {
+            val ds = targetScale[i] - curScale[i]
+            if (abs(ds) > 0.0012f) {
+                curScale[i] += ds * scaleAlpha
+                keepRunning = true
+            } else {
+                curScale[i] = targetScale[i]
+            }
+
+            val dw = targetSelectWeight[i] - curSelectWeight[i]
+            if (abs(dw) > 0.004f) {
+                curSelectWeight[i] += dw * selAlpha
+                keepRunning = true
+            } else {
+                curSelectWeight[i] = targetSelectWeight[i]
             }
         }
-        return super.onTouchEvent(event)
+
+        recomputeLiveShapes()
+        invalidate()
+
+        if (keepRunning || isDraggingPills) {
+            ensureFrameLoop()
+        }
+    }
+
+    /** 根据当前展开进度与各气泡实时缩放，计算液态水滴分裂形态与紧致渲染边界 */
+    private fun recomputeLiveShapes() {
+        if (!geometryReady) return
+        val p = expandProgress.coerceIn(0f, 1f)
+        val collapsing = animPhase == AnimPhase.COLLAPSING
+
+        // 1) 侧边条源水滴：展开初段略微鼓胀随后在 0.16..0.58 之间平滑消融，收起时反向汇入成侧边细条
+        anchorCurX = anchorX
+        anchorCurY = anchorY
+        if (p < 0.62f) {
+            val swell = smoothstep(0f, 0.18f, p) * (1f - smoothstep(0.18f, 0.60f, p))
+            val vanish = 1f - smoothstep(0.18f, 0.60f, p)
+            anchorCurHalfW = (dp(2.2f) * vanish + dp(5.2f) * swell).coerceAtLeast(0f)
+            anchorCurHalfH = (dp(19.0f) * vanish + dp(12.0f) * swell).coerceAtLeast(0f)
+        } else {
+            anchorCurHalfW = 0f
+            anchorCurHalfH = 0f
+        }
+
+        // 2) 水滴分裂表面张力融合半径（Metaball smin）：中段形成柔顺液态拉丝桥，分离后自然断颈成 4 枚独立气泡
+        curMergeK = dp(27f) * (1f - smoothstep(0.24f, 0.80f, p))
+        curGlobalAlpha = smoothstep(0.0f, 0.08f, p).coerceAtLeast(if (p > 0f) 0.85f else 0f)
+
+        // 3) 4 枚气泡从侧边条精确中心水滴分裂而出（中段两枚微先行，上下两枚紧随拉丝展开）
+        val delays = floatArrayOf(0.06f, 0.0f, 0.0f, 0.06f)
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+
+        if (anchorCurHalfW > 0.3f && anchorCurHalfH > 0.3f) {
+            minX = min(minX, anchorCurX - anchorCurHalfW)
+            minY = min(minY, anchorCurY - anchorCurHalfH)
+            maxX = max(maxX, anchorCurX + anchorCurHalfW)
+            maxY = max(maxY, anchorCurY + anchorCurHalfH)
+        }
+
+        for (i in 0 until 4) {
+            val d = if (collapsing) 0f else delays[i]
+            val u = ((p - d) / (1f - d)).coerceIn(0f, 1f)
+            val posT = if (collapsing) smoothstep(0f, 1f, u) else dropletOutSpring(u)
+            val sizeT = easeOutCubic(u)
+
+            // 沿平滑弧线从侧边条中心滑出
+            val dx = targetX[i] - anchorX
+            val dy = targetY[i] - anchorY
+            val bowX = (if (dockedRight) -dp(10f) else dp(10f)) * (4f * u * (1f - u)) * (if (i == 0 || i == 3) 1f else 0.35f)
+            curX[i] = anchorX + dx * posT + bowX
+            curY[i] = anchorY + dy * posT
+
+            // 水滴张力拉伸：从竖向微水滴平滑膨大为饱满液态胶囊
+            val scale = curScale[i]
+            val hw = lerp(dp(3.5f), pillHalfW, sizeT) * scale
+            val hh = lerp(dp(11.5f), pillHalfH, sizeT) * scale
+            curHalfW[i] = hw
+            curHalfH[i] = hh
+
+            // 图标与文字在水滴初具轮廓后柔滑浮现，避免挤在细条里
+            curContentAlpha[i] = smoothstep(0.30f, 0.78f, u)
+            curContentScale[i] = lerp(0.68f, 1.0f, easeOutCubic(u)) * scale
+
+            minX = min(minX, curX[i] - hw)
+            minY = min(minY, curY[i] - hh)
+            maxX = max(maxX, curX[i] + hw)
+            maxY = max(maxY, curY[i] + hh)
+        }
+
+        val pad = dp(24f) + curMergeK * 0.6f
+        glassBounds.set(
+            (minX - pad).coerceAtLeast(0f),
+            (minY - pad).coerceAtLeast(0f),
+            (maxX + pad).coerceAtMost(width.toFloat()),
+            (maxY + pad).coerceAtMost(height.toFloat()),
+        )
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (animPhase == AnimPhase.COLLAPSING || !geometryReady) return true
+        val tx = event.x
+        val ty = event.y
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val (nearestIdx, minSd) = findClosestPill(tx, ty)
+                if (minSd <= touchDownCaptureThreshold && nearestIdx in 0 until actions.size) {
+                    isDraggingPills = true
+                    updateDragInteraction(tx, ty)
+                    ensureFrameLoop()
+                } else {
+                    onRequestDismiss()
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (isDraggingPills) {
+                    updateDragInteraction(tx, ty)
+                    ensureFrameLoop()
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isDraggingPills) {
+                    val triggerIdx = if (event.actionMasked == MotionEvent.ACTION_UP) selectedIndex else -1
+                    isDraggingPills = false
+                    selectedIndex = -1
+                    for (i in 0 until 4) {
+                        targetScale[i] = 1f
+                        targetSelectWeight[i] = 0f
+                    }
+                    ensureFrameLoop()
+                    if (triggerIdx in actions.indices) {
+                        actions[triggerIdx].onClick()
+                    }
+                }
+                return true
+            }
+        }
+        return true
+    }
+
+    /**
+     * 拖拽交互计算：
+     * 1) 相邻区间缩放：将触点投影到 3 段相邻气泡连线 [0-1], [1-2], [2-3] 中最近的一段，
+     *    只放大该区间内的两枚相邻气泡（越近越大、越远越小），其余间隔气泡严格为 1.0x；
+     * 2) 选中阈值与震动：仅当触点落入气泡选中阈值内时切换选中态，跨入新气泡阈值时触发一次震动。
+     */
+    private fun updateDragInteraction(tx: Float, ty: Float) {
+        // 1) 重置所有目标缩放为 1.0x，保证间隔气泡绝对不受影响
+        for (i in 0 until 4) {
+            targetScale[i] = 1f
+        }
+
+        var bestSeg = 0
+        var bestT = 0f
+        var bestCorridorOut = Float.POSITIVE_INFINITY
+        var bestSegDistSq = Float.POSITIVE_INFINITY
+
+        for (k in 0 until 3) {
+            val ax = targetX[k]
+            val ay = targetY[k]
+            val bx = targetX[k + 1]
+            val by = targetY[k + 1]
+            val abx = bx - ax
+            val aby = by - ay
+            val lenSq = (abx * abx + aby * aby).coerceAtLeast(1f)
+            val t = (((tx - ax) * abx + (ty - ay) * aby) / lenSq).coerceIn(0f, 1f)
+            val px = ax + abx * t
+            val py = ay + aby * t
+            val dx = abs(tx - px)
+            val dy = abs(ty - py)
+            val distSq = dx * dx + dy * dy
+            if (distSq < bestSegDistSq) {
+                bestSegDistSq = distSq
+                bestSeg = k
+                bestT = t
+                val outX = (dx - pillHalfW * 0.88f).coerceAtLeast(0f)
+                val outY = (dy - pillHalfH * 0.88f).coerceAtLeast(0f)
+                bestCorridorOut = hypot(outX, outY)
+            }
+        }
+
+        // 仅在手指处于气泡弧形走廊附近时产生相邻气泡之间的渐变缩放；拖远后全部恢复原尺寸
+        val lateralFactor = 1f - smoothstep(dp(4f), dp(58f), bestCorridorOut)
+        if (lateralFactor > 0.001f) {
+            val wA = smoothstep(0f, 1f, 1f - bestT) * lateralFactor
+            val wB = smoothstep(0f, 1f, bestT) * lateralFactor
+            val gain = maxDragScale - 1f
+            targetScale[bestSeg] = 1f + gain * wA
+            targetScale[bestSeg + 1] = 1f + gain * wB
+        }
+
+        // 2) 选中阈值判定（带轻度回滞防止临界抖动重复震动）
+        val sds = FloatArray(4) { i ->
+            sdCapsule(tx - targetX[i], ty - targetY[i], pillHalfW, pillHalfH)
+        }
+        var closestIdx = 0
+        var minSd = sds[0]
+        for (i in 1 until 4) {
+            if (sds[i] < minSd) {
+                minSd = sds[i]
+                closestIdx = i
+            }
+        }
+
+        val nextSelected = when {
+            closestIdx != selectedIndex && minSd <= selectEnterThreshold -> closestIdx
+            selectedIndex in 0..3 && sds[selectedIndex] <= selectExitThreshold -> selectedIndex
+            minSd <= selectEnterThreshold -> closestIdx
+            else -> -1
+        }
+
+        if (nextSelected != selectedIndex) {
+            selectedIndex = nextSelected
+            if (selectedIndex in 0..3) {
+                triggerSelectionHaptic()
+            }
+        }
+
+        for (i in 0 until 4) {
+            targetSelectWeight[i] = if (i == selectedIndex) 1f else 0f
+        }
+    }
+
+    private fun findClosestPill(tx: Float, ty: Float): Pair<Int, Float> {
+        var bestIdx = -1
+        var minSd = Float.POSITIVE_INFINITY
+        for (i in actions.indices) {
+            val sd = sdCapsule(tx - targetX[i], ty - targetY[i], pillHalfW, pillHalfH)
+            if (sd < minSd) {
+                minSd = sd
+                bestIdx = i
+            }
+        }
+        return bestIdx to minSd
+    }
+
+    private fun triggerSelectionHaptic() {
+        val vibrated = runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+                } else {
+                    VibrationEffect.createOneShot(14L, 170)
+                }
+                vibrator.vibrate(effect)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+
+        if (!vibrated) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) {
-            super.onDraw(canvas)
-            return
+        if (width <= 0 || height <= 0) return
+        getLocationOnScreen(overlayScreenLoc)
+        if (!geometryReady || overlayScreenLoc[0] != lastOverlayOriginX || overlayScreenLoc[1] != lastOverlayOriginY) {
+            updateAnchorAndTargets(width, height)
         }
+        if (glassBounds.isEmpty) return
 
         val bmp = backdropBitmap
         val bmpShader = backdropShader
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             runtimeShader != null && bmp != null && !bmp.isRecycled && bmpShader != null
         ) {
-            drawAgslLiquidGlass(canvas, w, h, bmp, bmpShader)
+            drawAgslLiquidGlassFan(canvas, bmp, bmpShader)
         } else {
-            super.onDraw(canvas)
+            drawFallbackGlassPills(canvas)
         }
+
+        // 在每枚液态玻璃气泡的实时中心绘制清晰图标与两字标签
+        drawPillLabels(canvas)
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun drawAgslLiquidGlass(
+    private fun drawAgslLiquidGlassFan(
         canvas: Canvas,
-        w: Float,
-        h: Float,
         bmp: Bitmap,
         bmpShader: BitmapShader,
     ) {
         val shader = runtimeShader ?: return
-        getLocationOnScreen(screenLoc)
+        getLocationOnScreen(overlayScreenLoc)
         val scaleX = bmp.width.toFloat() / screenW.coerceAtLeast(1)
         val scaleY = bmp.height.toFloat() / screenH.coerceAtLeast(1)
 
         shader.setInputShader("backdrop", bmpShader)
-        shader.setFloatUniform("uSize", w, h)
-        shader.setFloatUniform("uOrigin", screenLoc[0].toFloat(), screenLoc[1].toFloat())
+        shader.setFloatUniform("uOverlayOrigin", overlayScreenLoc[0].toFloat(), overlayScreenLoc[1].toFloat())
         shader.setFloatUniform("uBackdropScale", scaleX, scaleY)
-        shader.setFloatUniform("uDarkBoost", adaptiveDarkBoost)
-        shader.setFloatUniform("uHighlighted", if (highlighted) 1f else 0f)
+        shader.setFloatUniform("uAnchor", anchorCurX, anchorCurY, anchorCurHalfW, anchorCurHalfH)
+        shader.setFloatUniform("uP0", curX[0], curY[0], curHalfW[0], curHalfH[0])
+        shader.setFloatUniform("uP1", curX[1], curY[1], curHalfW[1], curHalfH[1])
+        shader.setFloatUniform("uP2", curX[2], curY[2], curHalfW[2], curHalfH[2])
+        shader.setFloatUniform("uP3", curX[3], curY[3], curHalfW[3], curHalfH[3])
+        shader.setFloatUniform(
+            "uHighlight",
+            if (actions.getOrNull(0)?.highlighted == true) 1f else 0f,
+            if (actions.getOrNull(1)?.highlighted == true) 1f else 0f,
+            if (actions.getOrNull(2)?.highlighted == true) 1f else 0f,
+            if (actions.getOrNull(3)?.highlighted == true) 1f else 0f,
+        )
+        shader.setFloatUniform(
+            "uSelect",
+            curSelectWeight[0],
+            curSelectWeight[1],
+            curSelectWeight[2],
+            curSelectWeight[3],
+        )
+        shader.setFloatUniform(
+            "uDarkBoost",
+            adaptiveDarkBoost[0],
+            adaptiveDarkBoost[1],
+            adaptiveDarkBoost[2],
+            adaptiveDarkBoost[3],
+        )
+        shader.setFloatUniform("uMergeK", curMergeK)
+        shader.setFloatUniform("uGlobalAlpha", curGlobalAlpha)
 
         glassPaint.shader = shader
-        rectF.set(0f, 0f, w, h)
-        canvas.drawRoundRect(rectF, h / 2f, h / 2f, glassPaint)
+        canvas.drawRect(glassBounds, glassPaint)
+    }
+
+    private fun drawFallbackGlassPills(canvas: Canvas) {
+        for (i in actions.indices) {
+            val hw = curHalfW[i]
+            val hh = curHalfH[i]
+            if (hw <= 1f || hh <= 1f) continue
+            val cx = curX[i]
+            val cy = curY[i]
+            fallbackRect.set(cx - hw, cy - hh, cx + hw, cy + hh)
+            val r = min(hw, hh)
+            val highlighted = actions[i].highlighted
+            val sel = curSelectWeight[i]
+            fallbackFillPaint.shader = LinearGradient(
+                fallbackRect.left,
+                fallbackRect.top,
+                fallbackRect.right,
+                fallbackRect.bottom,
+                if (highlighted) Color.parseColor("#8810B981") else Color.parseColor("#66FFFFFF"),
+                if (highlighted) Color.parseColor("#99064E3B") else Color.parseColor("#881A202C"),
+                Shader.TileMode.CLAMP,
+            )
+            fallbackFillPaint.alpha = (255 * curGlobalAlpha).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(fallbackRect, r, r, fallbackFillPaint)
+
+            fallbackStrokePaint.color = if (sel > 0.3f) Color.parseColor("#DDFFFFFF") else Color.parseColor("#88FFFFFF")
+            canvas.drawRoundRect(fallbackRect, r, r, fallbackStrokePaint)
+        }
+    }
+
+    private fun drawPillLabels(canvas: Canvas) {
+        val textBaselineOffset = -(textMetrics.ascent + textMetrics.descent) * 0.5f
+        for (i in actions.indices) {
+            val alpha = curContentAlpha[i] * curGlobalAlpha
+            if (alpha <= 0.02f) continue
+            val act = actions[i]
+            val labelWidth = textPaint.measureText(act.label)
+            val totalWidth = iconSize + iconTextGap + labelWidth
+            val startX = -totalWidth * 0.5f
+
+            val intAlpha = (alpha * 255f).toInt().coerceIn(0, 255)
+            val scale = curContentScale[i]
+
+            canvas.save()
+            canvas.translate(curX[i], curY[i])
+            canvas.scale(scale, scale)
+
+            iconDrawables[i]?.let { drawable ->
+                val left = startX.toInt()
+                val top = (-iconSize * 0.5f).toInt()
+                drawable.setBounds(left, top, (startX + iconSize).toInt(), (iconSize * 0.5f).toInt())
+                drawable.alpha = intAlpha
+                drawable.draw(canvas)
+            }
+
+            textPaint.color = if (act.highlighted) Color.parseColor("#ECFDF5") else Color.WHITE
+            textPaint.alpha = intAlpha
+            canvas.drawText(act.label, startX + iconSize + iconTextGap, textBaselineOffset, textPaint)
+
+            canvas.restore()
+        }
     }
 
     private fun estimateBackdropLuminance(bmp: Bitmap) {
-        if (bmp.isRecycled || width <= 0 || height <= 0) return
-        getLocationOnScreen(screenLoc)
+        if (bmp.isRecycled) return
         val sx = bmp.width.toFloat() / screenW.coerceAtLeast(1)
         val sy = bmp.height.toFloat() / screenH.coerceAtLeast(1)
-        val cx = ((screenLoc[0] + width * 0.5f) * sx).toInt().coerceIn(0, bmp.width - 1)
-        val cy = ((screenLoc[1] + height * 0.5f) * sy).toInt().coerceIn(0, bmp.height - 1)
-        var sum = 0f
-        var cnt = 0
-        for (dx in -1..1) {
-            for (dy in -1..1) {
-                val px = (cx + dx * 6).coerceIn(0, bmp.width - 1)
-                val py = (cy + dy * 4).coerceIn(0, bmp.height - 1)
-                val c = bmp.getPixel(px, py)
-                val luma = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
-                sum += luma
-                cnt++
+        for (i in 0 until 4) {
+            val cx = ((overlayScreenLoc[0] + targetX[i]) * sx).toInt().coerceIn(0, bmp.width - 1)
+            val cy = ((overlayScreenLoc[1] + targetY[i]) * sy).toInt().coerceIn(0, bmp.height - 1)
+            var sum = 0f
+            var cnt = 0
+            for (dx in -1..1) {
+                for (dy in -1..1) {
+                    val px = (cx + dx * 6).coerceIn(0, bmp.width - 1)
+                    val py = (cy + dy * 4).coerceIn(0, bmp.height - 1)
+                    val c = bmp.getPixel(px, py)
+                    val luma = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
+                    sum += luma
+                    cnt++
+                }
             }
+            val avg = if (cnt > 0) sum / cnt else 0.5f
+            adaptiveDarkBoost[i] = (0.14f + avg * 0.34f).coerceIn(0.14f, 0.48f)
         }
-        val avg = if (cnt > 0) sum / cnt else 0.5f
-        // 底层越亮（如白底 App），略微加深通透暗玻璃度，确保白字图标始终清晰可读；深色壁纸保持晶莹通透
-        adaptiveDarkBoost = (0.14f + avg * 0.34f).coerceIn(0.14f, 0.48f)
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun sdCapsule(px: Float, py: Float, halfW: Float, halfH: Float): Float {
+        val r = min(halfW, halfH)
+        val qx = abs(px) - halfW + r
+        val qy = abs(py) - halfH + r
+        return min(max(qx, qy), 0f) + hypot(max(qx, 0f), max(qy, 0f)) - r
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+    private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun easeOutCubic(t: Float): Float {
+        val inv = 1f - t.coerceIn(0f, 1f)
+        return 1f - inv * inv * inv
+    }
+
+    /** 丝滑水滴分裂弹性曲线：起势柔和、中段拉丝加速、到位轻微液态回弹（无生硬跳变） */
+    private fun dropletOutSpring(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        if (x >= 1f) return 1f
+        val base = easeOutCubic(x)
+        val overshoot = kotlin.math.sin(x * Math.PI).toFloat() * (1f - x) * 0.11f
+        return base + overshoot
+    }
 
     companion object {
-        /**
-         * AGSL Liquid Glass Shader（核心公式移植自 rdev/liquid-glass-react）：
-         * - sdCapsule: 胶囊符号距离场，精确界定玻璃曲面与边缘折射区；
-         * - 折射透镜: 边缘呈凸面玻璃折射位移，中心保持轻微放大与通透；
-         * - 色散: R / G / B 通道沿法线方向施加细微色散偏移，仅作用于玻璃边缘斜角；
-         * - 局部柔光模糊 + 1.45× 饱和度增强；
-         * - 135° 双层高光镜面边 + 顶部柔光内折射。
-         */
-        private const val LIQUID_GLASS_AGSL = """
-            uniform shader backdrop;
-            uniform float2 uSize;
-            uniform float2 uOrigin;
-            uniform float2 uBackdropScale;
-            uniform float uDarkBoost;
-            uniform float uHighlighted;
+        private const val EXPAND_DURATION_MS = 340L
+        private const val COLLAPSE_DURATION_MS = 195L
 
-            float sdRoundedBox(float2 p, float2 b, float r) {
-                float2 q = abs(p) - b + float2(r);
+        /**
+         * 全屏实时 AGSL 液态玻璃 + Metaball 水滴分裂着色器：
+         * - sdScene 使用平滑并集 smin，让侧边条与 4 枚气泡在分裂与收起时呈现真实水滴拉丝与融合；
+         * - 每一帧以屏幕实时坐标采样底层画面，动画与拖拽放大全程光学折射零跳变；
+         * - 气泡外保持 100% 透明清晰（仅叠加柔和微阴影），气泡内部具备凸透镜弯折、RGB 色散、
+         *   局部柔光模糊、1.45× 饱和度增强与 135° 双层镜面高光边。
+         */
+        private const val LIQUID_GLASS_FAN_AGSL = """
+            uniform shader backdrop;
+            uniform float2 uOverlayOrigin;
+            uniform float2 uBackdropScale;
+            uniform float4 uAnchor;
+            uniform float4 uP0;
+            uniform float4 uP1;
+            uniform float4 uP2;
+            uniform float4 uP3;
+            uniform float4 uHighlight;
+            uniform float4 uSelect;
+            uniform float4 uDarkBoost;
+            uniform float uMergeK;
+            uniform float uGlobalAlpha;
+
+            float sdPill(float2 p, float4 box) {
+                if (box.z <= 0.25 || box.w <= 0.25) return 1e5;
+                float r = min(box.z, box.w);
+                float2 q = abs(p - box.xy) - box.zw + float2(r);
                 return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+            }
+
+            float smin(float a, float b, float k) {
+                if (k <= 0.05) return min(a, b);
+                float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+                return mix(b, a, h) - k * h * (1.0 - h);
+            }
+
+            float sdScene(float2 p) {
+                float d = sdPill(p, uAnchor);
+                d = smin(d, sdPill(p, uP0), uMergeK);
+                d = smin(d, sdPill(p, uP1), uMergeK);
+                d = smin(d, sdPill(p, uP2), uMergeK);
+                d = smin(d, sdPill(p, uP3), uMergeK);
+                return d;
             }
 
             half3 boostSaturation(half3 col, float sat) {
@@ -249,68 +808,83 @@ class LiquidGlassPillView(
             }
 
             half4 main(float2 fragCoord) {
-                float2 halfSize = uSize * 0.5;
-                float radius = halfSize.y;
-                float2 p = fragCoord - halfSize;
+                float dist = sdScene(fragCoord);
 
-                float dist = sdRoundedBox(p, halfSize, radius);
-                // 胶囊外部完全透明（绝不模糊屏幕背景）
-                float mask = 1.0 - smoothstep(-1.0, 0.6, dist);
-                if (mask <= 0.001) {
-                    return half4(0.0);
+                // 外部柔和微阴影（绝不模糊屏幕背景）
+                float shadowDist = sdScene(fragCoord - float2(0.0, 5.5));
+                float shadowAlpha = exp(-max(shadowDist, 0.0) * 0.145) * 0.22 * uGlobalAlpha;
+
+                float mask = (1.0 - smoothstep(-0.9, 0.85, dist)) * uGlobalAlpha;
+                if (mask <= 0.002) {
+                    if (shadowAlpha <= 0.004) return half4(0.0);
+                    return half4(0.0, 0.0, 0.0, half(shadowAlpha));
                 }
 
-                // 距离边缘的深度（0 在边界，正值向内）
-                float edgeDepth = max(0.0, -dist);
-                float bezelWidth = radius * 0.62;
-                float rimFactor = 1.0 - smoothstep(0.0, bezelWidth, edgeDepth);
-                // 边缘曲率强度（模拟凸面液态玻璃透镜的非线性弯折）
-                float refractPower = pow(rimFactor, 1.85);
+                // 各气泡属性平滑混合权重（水滴连接颈处无缝过渡）
+                float d0 = sdPill(fragCoord, uP0);
+                float d1 = sdPill(fragCoord, uP1);
+                float d2 = sdPill(fragCoord, uP2);
+                float d3 = sdPill(fragCoord, uP3);
+                float w0 = exp(-max(d0, 0.0) * 0.075);
+                float w1 = exp(-max(d1, 0.0) * 0.075);
+                float w2 = exp(-max(d2, 0.0) * 0.075);
+                float w3 = exp(-max(d3, 0.0) * 0.075);
+                float wSum = w0 + w1 + w2 + w3 + 1e-4;
+                float hl = (w0 * uHighlight.x + w1 * uHighlight.y + w2 * uHighlight.z + w3 * uHighlight.w) / wSum;
+                float sel = (w0 * uSelect.x + w1 * uSelect.y + w2 * uSelect.z + w3 * uSelect.w) / wSum;
+                float darkB = (w0 * uDarkBoost.x + w1 * uDarkBoost.y + w2 * uDarkBoost.z + w3 * uDarkBoost.w) / wSum;
 
-                // 计算指向胶囊边缘的法线方向
-                float eps = 1.0;
-                float gx = sdRoundedBox(p + float2(eps, 0.0), halfSize, radius) - sdRoundedBox(p - float2(eps, 0.0), halfSize, radius);
-                float gy = sdRoundedBox(p + float2(0.0, eps), halfSize, radius) - sdRoundedBox(p - float2(0.0, eps), halfSize, radius);
+                float effRadius = max(max(uP0.w, uP1.w), 14.0);
+                float edgeDepth = max(0.0, -dist);
+                float bezelWidth = effRadius * 0.64;
+                float rimFactor = 1.0 - smoothstep(0.0, bezelWidth, edgeDepth);
+                float refractPower = pow(rimFactor, 1.80);
+
+                // 基于统一 Metaball 场计算表面法线（水滴分裂颈部同样具备真实弧面折射与高光）
+                float eps = 1.25;
+                float gx = sdScene(fragCoord + float2(eps, 0.0)) - sdScene(fragCoord - float2(eps, 0.0));
+                float gy = sdScene(fragCoord + float2(0.0, eps)) - sdScene(fragCoord - float2(0.0, eps));
                 float2 normal = normalize(float2(gx, gy) + float2(1e-5));
 
-                // 液态玻璃位移：中心轻微向内聚光，边缘强弯折
-                float maxDisplace = radius * 0.52;
-                float2 baseScreen = uOrigin + fragCoord;
-                float2 dispVec = -normal * (refractPower * maxDisplace) - (p / max(radius, 1.0)) * 2.2;
+                float maxDisplace = effRadius * (0.54 + sel * 0.10);
+                float2 baseScreen = uOverlayOrigin + fragCoord;
+                float2 dispVec = -normal * (refractPower * maxDisplace);
 
-                // 边缘 RGB 色散（红/绿/蓝折射率微小差异）
-                float chroma = rimFactor * 3.8;
-                float blurAmt = mix(3.2, 6.2, rimFactor);
+                // 边缘 RGB 色散 + 内部局部柔光模糊
+                float chroma = rimFactor * (3.8 + sel * 1.4);
+                float blurAmt = mix(3.0, 6.0, rimFactor);
                 half rChan = sampleBlurred(baseScreen + dispVec * 1.0 + normal * chroma, blurAmt).r;
                 half gChan = sampleBlurred(baseScreen + dispVec * 0.94, blurAmt).g;
                 half bChan = sampleBlurred(baseScreen + dispVec * 0.88 - normal * chroma, blurAmt).b;
                 half3 glassCol = half3(rChan, gChan, bChan);
 
-                // 苹果液态玻璃标志性的晶莹高饱和度（1.45x）
-                glassCol = boostSaturation(glassCol, 1.45);
+                // Apple 液态玻璃标志性晶莹色彩增强
+                glassCol = boostSaturation(glassCol, 1.45 + sel * 0.15);
 
-                // 轻微通透玻璃染色（深色背景晶莹剔透，白底页面略增通透暗灰保证文字可读）
-                half3 tint = mix(half3(0.06, 0.08, 0.12), half3(0.04, 0.28, 0.22), half(uHighlighted));
-                glassCol = mix(glassCol, tint, half(uDarkBoost));
+                // 自适应通透暗玻璃微染色（选中态略提亮呈现触控玻璃通透反馈）
+                half3 tint = mix(half3(0.06, 0.08, 0.12), half3(0.04, 0.28, 0.22), half(hl));
+                glassCol = mix(glassCol, tint, half(darkB * (1.0 - sel * 0.28)));
+                glassCol += half3(sel * 0.09);
 
-                // 135° 方向性玻璃镜面高光（模拟液态玻璃边缘焦散光斑）
+                // 135° 双层镜面玻璃亮边 + 顶部柔光受光面
                 float2 lightDir1 = normalize(float2(-0.72, -0.69));
                 float2 lightDir2 = normalize(float2(0.72, 0.69));
                 float spec1 = pow(max(dot(normal, lightDir1), 0.0), 3.0);
                 float spec2 = pow(max(dot(normal, lightDir2), 0.0), 4.0);
                 float borderRing = 1.0 - smoothstep(0.0, 2.4, edgeDepth);
-                float innerGlow = 1.0 - smoothstep(0.0, 8.5, edgeDepth);
+                float innerGlow = 1.0 - smoothstep(0.0, 8.8, edgeDepth);
 
-                // 顶部环境柔和反光（类似液态水滴顶部受光面）
-                float topGloss = smoothstep(0.4, -0.95, p.y / max(radius, 1.0)) * 0.16;
+                float topGloss = clamp(-normal.y * 0.5 + 0.5, 0.0, 1.0) * (1.0 - rimFactor * 0.35) * 0.14;
                 glassCol += half3(topGloss);
 
-                // 叠加 135° 双层玻璃亮边 + 细微边缘棱镜高光
-                float rimLight = borderRing * (0.28 + spec1 * 0.65 + spec2 * 0.32) + innerGlow * (spec1 * 0.22 + spec2 * 0.10);
-                half3 rimTint = mix(half3(1.0, 1.0, 1.0), half3(0.55, 0.98, 0.82), half(uHighlighted * 0.7));
+                float rimBoost = 1.0 + sel * 0.65;
+                float rimLight = (borderRing * (0.28 + spec1 * 0.66 + spec2 * 0.34) + innerGlow * (spec1 * 0.24 + spec2 * 0.11)) * rimBoost;
+                half3 rimTint = mix(half3(1.0, 1.0, 1.0), half3(0.55, 0.98, 0.82), half(hl * 0.7));
                 glassCol = clamp(glassCol + rimTint * half(rimLight), half3(0.0), half3(1.0));
 
-                return half4(glassCol * half(mask), half(mask));
+                half glassA = half(mask);
+                half outA = glassA + half(shadowAlpha) * (half(1.0) - glassA);
+                return half4(glassCol * glassA, outA);
             }
         """
     }
