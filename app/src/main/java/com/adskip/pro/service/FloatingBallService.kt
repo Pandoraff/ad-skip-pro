@@ -49,7 +49,7 @@ class FloatingBallService : Service() {
 
     private lateinit var wm: WindowManager
     private var handleHitArea: FrameLayout? = null
-    private var handleBar: View? = null
+    private var handleBar: LiquidGlassHandleView? = null
     private var handleParams: WindowManager.LayoutParams? = null
 
     private var fanOverlay: LiquidGlassFanView? = null
@@ -119,24 +119,25 @@ class FloatingBallService : Service() {
             val hitArea = FrameLayout(this).apply {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
-            val bar = View(this)
+            val bar = LiquidGlassHandleView(this)
             hitArea.addView(
                 bar,
-                FrameLayout.LayoutParams(dp(4), dp(38), Gravity.CENTER_VERTICAL or Gravity.END).apply {
-                    marginEnd = dp(2)
-                },
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
             )
 
             val (screenW, _) = currentScreenSize()
             val lp = WindowManager.LayoutParams(
-                dp(18),
-                dp(52),
+                dp(22),
+                dp(60),
                 overlayType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (screenW - dp(18)).coerceAtLeast(0)
+                x = (screenW - dp(22)).coerceAtLeast(0)
                 y = dp(260)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -238,18 +239,19 @@ class FloatingBallService : Service() {
         val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         val (screenW, screenH) = currentScreenSize()
 
-        // 精确读取侧边细条在屏幕上的真实中心坐标（消除状态栏/挖孔屏坐标偏差）
+        // 精确读取侧边液态玻璃细条在屏幕上的真实中心坐标（消除状态栏/挖孔屏坐标偏差）
         val bar = handleBar
         val barLoc = IntArray(2)
         val anchorScreenX: Float
         val anchorScreenY: Float
         if (bar != null && bar.width > 0 && bar.height > 0) {
             bar.getLocationOnScreen(barLoc)
-            anchorScreenX = barLoc[0] + bar.width * 0.5f
-            anchorScreenY = barLoc[1] + bar.height * 0.5f
+            val (cx, cy) = bar.capsuleCenterInView()
+            anchorScreenX = barLoc[0] + cx
+            anchorScreenY = barLoc[1] + cy
         } else {
-            anchorScreenX = if (dockedRight) (screenW - dp(4)).toFloat() else dp(4).toFloat()
-            anchorScreenY = (hLp.y + dp(26)).toFloat()
+            anchorScreenX = if (dockedRight) (screenW - dp(6)).toFloat() else dp(6).toFloat()
+            anchorScreenY = (hLp.y + dp(30)).toFloat()
         }
 
         val prefs = AdSkipApp.instance.repository.prefs
@@ -385,26 +387,8 @@ class FloatingBallService : Service() {
         }
 
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        hit.alpha = (prefs.ballAlpha / 100f).coerceIn(0.15f, 1f)
-
-        bar.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(2).toFloat()
-            if (enabled) {
-                setColor(Color.parseColor("#CCFFFFFF"))
-                setStroke(1, Color.parseColor("#44000000"))
-            } else {
-                setColor(Color.parseColor("#7094A3B8"))
-                setStroke(1, Color.parseColor("#33000000"))
-            }
-        }
-
-        (bar.layoutParams as? FrameLayout.LayoutParams)?.apply {
-            gravity = Gravity.CENTER_VERTICAL or if (dockedRight) Gravity.END else Gravity.START
-            marginEnd = if (dockedRight) dp(2) else 0
-            marginStart = if (dockedRight) 0 else dp(2)
-        }
-
+        hit.alpha = (prefs.ballAlpha / 100f).coerceIn(0.25f, 1f)
+        bar.setVisualState(enabled = enabled, dockedRight = dockedRight)
         runCatching { wm.updateViewLayout(hit, lp) }
     }
 
@@ -434,6 +418,7 @@ class FloatingBallService : Service() {
                     startX = lp.x
                     startY = lp.y
                     moved = false
+                    handleBar?.setPressedVisual(true)
                     v.postDelayed(longPressRunnable, 550L)
                     true
                 }
@@ -456,10 +441,11 @@ class FloatingBallService : Service() {
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.removeCallbacks(longPressRunnable)
+                    handleBar?.setPressedVisual(false)
                     if (moved) {
                         val (screenW, _) = currentScreenSize()
                         dockedRight = ev.rawX >= screenW / 2f
-                        lp.x = if (dockedRight) (screenW - dp(18)).coerceAtLeast(0) else 0
+                        lp.x = if (dockedRight) (screenW - dp(22)).coerceAtLeast(0) else 0
                         updateHandleAppearance()
                     } else if (ev.action == MotionEvent.ACTION_UP) {
                         val now = System.currentTimeMillis()

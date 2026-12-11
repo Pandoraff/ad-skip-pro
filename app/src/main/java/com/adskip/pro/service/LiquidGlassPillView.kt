@@ -12,8 +12,10 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -155,6 +157,7 @@ class LiquidGlassFanView(
     }
 
     init {
+        isHapticFeedbackEnabled = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runtimeShader = runCatching { RuntimeShader(LIQUID_GLASS_FAN_AGSL) }.getOrNull()
@@ -319,14 +322,14 @@ class LiquidGlassFanView(
         val p = expandProgress.coerceIn(0f, 1f)
         val collapsing = animPhase == AnimPhase.COLLAPSING
 
-        // 1) 侧边条源水滴：展开初段略微鼓胀随后在 0.16..0.58 之间平滑消融，收起时反向汇入成侧边细条
+        // 1) 侧边条源水滴：与 LiquidGlassHandleView 的 7dp×44dp 精确对齐，展开初段微胀随后在 0.18..0.60 平滑消融
         anchorCurX = anchorX
         anchorCurY = anchorY
         if (p < 0.62f) {
             val swell = smoothstep(0f, 0.18f, p) * (1f - smoothstep(0.18f, 0.60f, p))
             val vanish = 1f - smoothstep(0.18f, 0.60f, p)
-            anchorCurHalfW = (dp(2.2f) * vanish + dp(5.2f) * swell).coerceAtLeast(0f)
-            anchorCurHalfH = (dp(19.0f) * vanish + dp(12.0f) * swell).coerceAtLeast(0f)
+            anchorCurHalfW = (dp(3.5f) * vanish + dp(5.8f) * swell).coerceAtLeast(0f)
+            anchorCurHalfH = (dp(22.0f) * vanish + dp(12.0f) * swell).coerceAtLeast(0f)
         } else {
             anchorCurHalfW = 0f
             anchorCurHalfH = 0f
@@ -540,12 +543,27 @@ class LiquidGlassFanView(
                 context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
             if (vibrator != null && vibrator.hasVibrator()) {
-                val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val supportsClick = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    vibrator.areAllEffectsSupported(VibrationEffect.EFFECT_CLICK) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+                val effect = if (supportsClick && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
                 } else {
-                    VibrationEffect.createOneShot(14L, 170)
+                    VibrationEffect.createOneShot(18L, 210)
                 }
-                vibrator.vibrate(effect)
+                // Android 13+ 悬浮窗服务不是顶层 Activity，单参数 vibrate() 默认 USAGE_UNKNOWN 会被系统静默丢弃；
+                // 显式使用 USAGE_ALARM 高优先级通道即可稳定触发单次清脆震动
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)
+                    vibrator.vibrate(effect, attrs)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val audioAttrs = AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .build()
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(effect, audioAttrs)
+                }
                 true
             } else {
                 false
@@ -553,7 +571,7 @@ class LiquidGlassFanView(
         }.getOrDefault(false)
 
         if (!vibrated) {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
     }
 
@@ -885,6 +903,244 @@ class LiquidGlassFanView(
                 half glassA = half(mask);
                 half outA = glassA + half(shadowAlpha) * (half(1.0) - glassA);
                 return half4(glassCol * glassA, outA);
+            }
+        """
+    }
+}
+
+
+/**
+ * 侧边 Apple 液态玻璃细条控件（7dp × 44dp 晶莹立体液态玻璃胶囊）：
+ * - Android 13+ 使用 AGSL RuntimeShader 渲染真实 3D 凸面玻璃胶囊：
+ *   1) 中心晶莹半透（底层应用画面实时透出，零截屏耗电）；
+ *   2) 135° 双层镜面高光亮边 + 内部曲面弯月反光；
+ *   3) 边缘微弱青蓝/珠光棱镜色散（Apple Liquid Glass 标志特征）；
+ *   4) 柔和浮动接触阴影（在纯白页面与纯黑视频上皆具立体质感）；
+ *   5) 按下/拖动时呈现液态水滴微胀弹性与高光增强，松手平滑回弹；
+ * - 几何尺寸与 LiquidGlassFanView 的分裂源水滴精确 1:1 对齐。
+ */
+class LiquidGlassHandleView(context: Context) : View(context) {
+
+    private val density = resources.displayMetrics.density
+    private fun dp(value: Float): Float = value * density
+
+    private val baseHalfW = dp(3.5f)
+    private val baseHalfH = dp(22.0f)
+    private val edgeMargin = dp(3.0f)
+
+    private var activeEnabled = true
+    private var dockedRight = true
+    private var pressedTarget = 0f
+    private var pressedCur = 0f
+    private var animScheduled = false
+    private var lastFrameMs = 0L
+
+    private var runtimeShader: RuntimeShader? = null
+    private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fallbackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fallbackStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
+    private val fallbackRect = RectF()
+
+    private val pressFrameRunnable = Runnable {
+        animScheduled = false
+        val now = SystemClock.uptimeMillis()
+        val dt = ((now - lastFrameMs).coerceIn(4L, 40L)) / 1000f
+        lastFrameMs = now
+        val k = 1f - exp(-24f * dt)
+        val diff = pressedTarget - pressedCur
+        if (abs(diff) > 0.005f) {
+            pressedCur += diff * k
+            invalidate()
+            schedulePressFrame()
+        } else {
+            pressedCur = pressedTarget
+            invalidate()
+        }
+    }
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runtimeShader = runCatching { RuntimeShader(LIQUID_GLASS_HANDLE_AGSL) }.getOrNull()
+        }
+    }
+
+    fun setVisualState(enabled: Boolean, dockedRight: Boolean) {
+        if (activeEnabled != enabled || this.dockedRight != dockedRight) {
+            activeEnabled = enabled
+            this.dockedRight = dockedRight
+            invalidate()
+        }
+    }
+
+    fun setPressedVisual(pressed: Boolean) {
+        val next = if (pressed) 1f else 0f
+        if (pressedTarget != next) {
+            pressedTarget = next
+            lastFrameMs = SystemClock.uptimeMillis()
+            schedulePressFrame()
+        }
+    }
+
+    /** 返回可视液态玻璃胶囊在本 View 内的精确中心坐标，用于与水滴分裂动画精确对齐 */
+    fun capsuleCenterInView(): Pair<Float, Float> {
+        val cx = if (dockedRight) {
+            (width - edgeMargin - baseHalfW).coerceIn(baseHalfW, width.toFloat().coerceAtLeast(baseHalfW))
+        } else {
+            (edgeMargin + baseHalfW).coerceAtMost((width - baseHalfW).coerceAtLeast(baseHalfW))
+        }
+        val cy = height * 0.5f
+        return cx to cy
+    }
+
+    private fun schedulePressFrame() {
+        if (!animScheduled) {
+            animScheduled = true
+            postOnAnimation(pressFrameRunnable)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(pressFrameRunnable)
+        animScheduled = false
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val (cx, cy) = capsuleCenterInView()
+        val hw = baseHalfW * (1f + pressedCur * 0.22f)
+        val hh = baseHalfH * (1f - pressedCur * 0.04f)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtimeShader != null) {
+            drawAgslHandle(canvas, w, h, cx, cy, hw, hh)
+        } else {
+            drawFallbackHandle(canvas, cx, cy, hw, hh)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun drawAgslHandle(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        cx: Float,
+        cy: Float,
+        hw: Float,
+        hh: Float,
+    ) {
+        val shader = runtimeShader ?: return
+        shader.setFloatUniform("uCenter", cx, cy)
+        shader.setFloatUniform("uHalfSize", hw, hh)
+        shader.setFloatUniform("uEnabled", if (activeEnabled) 1f else 0f)
+        shader.setFloatUniform("uPressed", pressedCur)
+        glassPaint.shader = shader
+        canvas.drawRect(0f, 0f, w, h, glassPaint)
+    }
+
+    private fun drawFallbackHandle(canvas: Canvas, cx: Float, cy: Float, hw: Float, hh: Float) {
+        fallbackRect.set(cx - hw, cy - hh, cx + hw, cy + hh)
+        val r = min(hw, hh)
+        fallbackFillPaint.shader = LinearGradient(
+            fallbackRect.left,
+            fallbackRect.top,
+            fallbackRect.right,
+            fallbackRect.bottom,
+            if (activeEnabled) Color.parseColor("#88FFFFFF") else Color.parseColor("#6694A3B8"),
+            if (activeEnabled) Color.parseColor("#55CBD5E1") else Color.parseColor("#55475569"),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawRoundRect(fallbackRect, r, r, fallbackFillPaint)
+        fallbackStrokePaint.color = if (activeEnabled) Color.parseColor("#CCFFFFFF") else Color.parseColor("#88CBD5E1")
+        canvas.drawRoundRect(fallbackRect, r, r, fallbackStrokePaint)
+    }
+
+    companion object {
+        private const val LIQUID_GLASS_HANDLE_AGSL = """
+            uniform float2 uCenter;
+            uniform float2 uHalfSize;
+            uniform float uEnabled;
+            uniform float uPressed;
+
+            float sdCapsule(float2 p, float2 b, float r) {
+                float2 q = abs(p) - b + float2(r);
+                return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+            }
+
+            half4 main(float2 fragCoord) {
+                float2 p = fragCoord - uCenter;
+                float r = min(uHalfSize.x, uHalfSize.y);
+                float dist = sdCapsule(p, uHalfSize, r);
+
+                // 柔和浮动接触阴影，保证纯白页面与暗色视频上均具立体悬浮感
+                float shadowDist = sdCapsule(p - float2(0.0, 2.5), uHalfSize, r);
+                float shadowA = exp(-max(shadowDist, 0.0) * 0.28) * 0.28;
+
+                float mask = 1.0 - smoothstep(-0.85, 0.85, dist);
+                if (mask <= 0.002) {
+                    if (shadowA <= 0.004) return half4(0.0);
+                    return half4(0.0, 0.0, 0.0, half(shadowA));
+                }
+
+                float edgeDepth = max(0.0, -dist);
+                float eps = 0.85;
+                float gx = sdCapsule(p + float2(eps, 0.0), uHalfSize, r) - sdCapsule(p - float2(eps, 0.0), uHalfSize, r);
+                float gy = sdCapsule(p + float2(0.0, eps), uHalfSize, r) - sdCapsule(p - float2(0.0, eps), uHalfSize, r);
+                float2 normal = normalize(float2(gx, gy) + float2(1e-5));
+
+                // 135° 双层镜面高光（与展开后的液态玻璃气泡光源方向完全一致）
+                float2 lightDir1 = normalize(float2(-0.72, -0.69));
+                float2 lightDir2 = normalize(float2(0.72, 0.69));
+                float spec1 = pow(max(dot(normal, lightDir1), 0.0), 2.3);
+                float spec2 = pow(max(dot(normal, lightDir2), 0.0), 3.1);
+
+                float borderRing = 1.0 - smoothstep(0.0, 2.2, edgeDepth);
+                float innerBevel = 1.0 - smoothstep(0.0, max(r * 0.92, 4.0), edgeDepth);
+
+                // 立体玻璃棒内部弯月高光条（模拟曲面水滴受光面）
+                float nx = p.x / max(uHalfSize.x, 1.0);
+                float ny = p.y / max(uHalfSize.y, 1.0);
+                float meniscus = exp(-pow((nx + 0.32) * 2.5, 2.0)) * smoothstep(0.92, -0.88, ny) * 0.45;
+
+                // 微妙 Apple 液态玻璃边缘棱镜色散（左上冷青折射 + 右下珠光反射）
+                half3 prismCol = mix(half3(0.96, 0.98, 1.0), half3(0.68, 0.96, 1.0), half(spec1 * 0.68));
+                prismCol = mix(prismCol, half3(1.0, 0.90, 0.98), half(spec2 * 0.56));
+
+                // 启用态：晶莹冰透玻璃；暂停态：低饱和烟熏雾面玻璃
+                half3 activeCore = mix(half3(0.16, 0.22, 0.30), half3(0.92, 0.97, 1.0), half(0.46 + meniscus));
+                half3 pausedCore = mix(half3(0.18, 0.22, 0.28), half3(0.56, 0.64, 0.74), half(0.40 + meniscus * 0.6));
+                half3 coreRgb = mix(pausedCore, activeCore, half(uEnabled));
+
+                float specAmt = borderRing * (0.40 + spec1 * 0.72 + spec2 * 0.44)
+                              + innerBevel * (spec1 * 0.30 + spec2 * 0.16)
+                              + meniscus
+                              + uPressed * 0.22;
+                half3 glassRgb = clamp(
+                    mix(coreRgb, prismCol, half(clamp(specAmt, 0.0, 1.0))) + half3(spec1 * borderRing * 0.36),
+                    half3(0.0),
+                    half3(1.0)
+                );
+
+                // 中心晶莹半透（底层画面实时透出），边缘 Fresnel 高光实亮
+                float baseA = mix(0.24, 0.30, uEnabled);
+                float rawA = clamp(
+                    baseA + borderRing * (0.48 + spec1 * 0.24 + spec2 * 0.16)
+                          + innerBevel * 0.15
+                          + meniscus * 0.24
+                          + uPressed * 0.14,
+                    0.0,
+                    0.96
+                );
+
+                half glassA = half(rawA * mask);
+                half outA = glassA + half(shadowA) * (half(1.0) - glassA);
+                return half4(glassRgb * glassA, outA);
             }
         """
     }
