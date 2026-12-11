@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -24,14 +23,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.adskip.pro.AdSkipApp
 import com.adskip.pro.MainActivity
 import com.adskip.pro.R
-import com.adskip.pro.data.PrefsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,26 +37,25 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * 深曜石毛玻璃悬浮按钮 + 展开微菜单 + 调试浮层 + 前台保活服务：
- * - 支持「极简圆球 (Orb)」与「磨砂胶囊 (Pill)」两种视觉形态；
- * - 单击：展开/收起毛玻璃快捷微菜单（暂停/开启、抓漏判、打开主页）；
- * - 长按：一键抓取当前前台「漏识别广告」脱敏快照并拉起上报；
- * - 双击：快速返回主界面；
- * - 拖动：自由定位，抬手自动轻量避让边缘。
+ * 侧边隐形细条（Edge Handle）+ 极简快捷菜单 + 调试浮层 + 前台保活服务：
+ * - 平时自动吸附屏幕左/右边缘，仅露出 4dp×38dp 半透明胶囊细条，不遮挡画面；
+ * - 单击细条：展开/收起极简快捷菜单（暂停/开启、抓取漏判、打开主页）；
+ * - 长按细条：一键抓取当前前台「漏识别广告」脱敏快照并拉起上报；
+ * - 双击细条：快速返回主界面；
+ * - 拖动抬手：自动吸附到最近的左侧或右侧屏幕边缘。
  */
 class FloatingBallService : Service() {
 
     private lateinit var wm: WindowManager
     private var rootContainer: LinearLayout? = null
-    private var ballContainer: FrameLayout? = null
-    private var ballIcon: ImageView? = null
-    private var ballLabel: TextView? = null
-    private var statusDot: View? = null
+    private var handleHitArea: FrameLayout? = null
+    private var handleBar: View? = null
     private var menuContainer: LinearLayout? = null
     private var toggleMenuBtn: TextView? = null
     private var ballParams: WindowManager.LayoutParams? = null
     private var debugView: TextView? = null
 
+    private var dockedRight = true
     private var menuExpanded = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoCollapseRunnable = Runnable { setMenuExpanded(false) }
@@ -89,7 +85,8 @@ class FloatingBallService : Service() {
         detachView(rootContainer)
         detachView(debugView)
         rootContainer = null
-        ballContainer = null
+        handleHitArea = null
+        handleBar = null
         menuContainer = null
         debugView = null
         super.onDestroy()
@@ -120,64 +117,21 @@ class FloatingBallService : Service() {
 
         if (rootContainer == null) {
             val root = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.START
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            }
-
-            // 1) 主悬浮按钮容器（曜石毛玻璃圆球 / 胶囊）
-            val ballFrame = FrameLayout(this).apply {
-                elevation = dp(8).toFloat()
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            }
-
-            val innerRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
+                gravity = Gravity.CENTER_VERTICAL
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
 
-            val icon = ImageView(this).apply {
-                setImageResource(R.drawable.ic_notif_skip)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            val label = TextView(this).apply {
-                setTextColor(Color.parseColor("#ECFDF5"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(5), 0, dp(2), 0)
-            }
-            innerRow.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
-            innerRow.addView(label)
-
-            ballFrame.addView(
-                innerRow,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER,
-                ),
-            )
-
-            val dot = View(this)
-            ballFrame.addView(
-                dot,
-                FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP or Gravity.END).apply {
-                    topMargin = dp(4)
-                    marginEnd = dp(4)
-                },
-            )
-
-            // 2) 点击展开的毛玻璃快捷微菜单
+            // 1) 极简快捷微菜单（点击细条展开，默认隐藏）
             val menu = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
-                setPadding(dp(6), dp(6), dp(6), dp(6))
-                elevation = dp(10).toFloat()
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                elevation = dp(8).toFloat()
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(16).toFloat()
-                    setColor(Color.parseColor("#EB0F172A"))
-                    setStroke(dp(1), Color.parseColor("#6610B981"))
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.parseColor("#EB18181B"))
                 }
             }
 
@@ -185,10 +139,10 @@ class FloatingBallService : Service() {
                 val p = AdSkipApp.instance.repository.prefs
                 p.adSkipEnabled = !p.adSkipEnabled
                 setMenuExpanded(false)
-                updateBallAppearance()
+                updateHandleAppearance()
                 Toast.makeText(
                     this,
-                    if (p.adSkipEnabled) "净跃防护已开启" else "净跃防护已暂停",
+                    if (p.adSkipEnabled) "已开启自动跳过" else "已暂停自动跳过",
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -211,15 +165,29 @@ class FloatingBallService : Service() {
             menu.addView(createMenuDivider())
             menu.addView(homeBtn)
 
-            root.addView(ballFrame)
+            // 2) 侧边隐形细条（18dp×52dp 透明触控热区，内含 4dp×38dp 胶囊细条）
+            val hitArea = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(52))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+            val bar = View(this)
+            hitArea.addView(
+                bar,
+                FrameLayout.LayoutParams(dp(4), dp(38), Gravity.CENTER_VERTICAL or Gravity.END).apply {
+                    marginEnd = dp(2)
+                },
+            )
+
             root.addView(
                 menu,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(8) },
+                ).apply { marginEnd = dp(6) },
             )
+            root.addView(hitArea)
 
+            val screenW = resources.displayMetrics.widthPixels
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -228,33 +196,30 @@ class FloatingBallService : Service() {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = dp(14)
-                y = dp(200)
+                x = (screenW - dp(18)).coerceAtLeast(0)
+                y = dp(260)
             }
 
-            bindBallTouch(ballFrame, root, lp)
+            bindHandleTouch(hitArea, root, lp)
             runCatching { wm.addView(root, lp) }
             rootContainer = root
-            ballContainer = ballFrame
-            ballIcon = icon
-            ballLabel = label
-            statusDot = dot
+            handleHitArea = hitArea
+            handleBar = bar
             menuContainer = menu
             toggleMenuBtn = toggleBtn
             ballParams = lp
         }
-        updateBallAppearance()
+        updateHandleAppearance()
 
         if (debugView == null) {
             val dbg = TextView(this).apply {
-                setTextColor(Color.parseColor("#D1FAE5"))
+                setTextColor(Color.parseColor("#E4E4E7"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                 typeface = Typeface.MONOSPACE
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#E00B1320"))
+                    setColor(Color.parseColor("#D918181B"))
                     cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Color.parseColor("#5510B981"))
                 }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 visibility = if (prefs.debugOverlayEnabled) View.VISIBLE else View.GONE
@@ -282,45 +247,75 @@ class FloatingBallService : Service() {
 
     private fun createMenuChip(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
         this.text = text
-        setTextColor(Color.parseColor("#F1F5F9"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTextColor(Color.parseColor("#F4F4F5"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         gravity = Gravity.CENTER
-        setPadding(dp(14), dp(8), dp(14), dp(8))
+        setPadding(dp(14), dp(9), dp(14), dp(9))
         setOnClickListener { onClick() }
     }
 
     private fun createMenuDivider(): View = View(this).apply {
-        setBackgroundColor(Color.parseColor("#2694A3B8"))
+        setBackgroundColor(Color.parseColor("#1FFFFFFF"))
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
-            marginStart = dp(8)
-            marginEnd = dp(8)
+            marginStart = dp(10)
+            marginEnd = dp(10)
         }
     }
 
     private fun setMenuExpanded(expanded: Boolean) {
         menuExpanded = expanded
-        menuContainer?.visibility = if (expanded) View.VISIBLE else View.GONE
+        val root = rootContainer ?: return
+        val menu = menuContainer ?: return
+        val hit = handleHitArea ?: return
+        val lp = ballParams ?: return
+
+        // 根据吸附在左侧还是右侧，动态调整菜单与细条的左右顺序，防止菜单超出屏幕
+        root.removeAllViews()
+        if (dockedRight) {
+            root.addView(
+                menu,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(6) },
+            )
+            root.addView(hit)
+        } else {
+            root.addView(hit)
+            root.addView(
+                menu,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(6) },
+            )
+        }
+
+        menu.visibility = if (expanded) View.VISIBLE else View.GONE
         mainHandler.removeCallbacks(autoCollapseRunnable)
         if (expanded) {
-            mainHandler.postDelayed(autoCollapseRunnable, 4_500L)
+            mainHandler.postDelayed(autoCollapseRunnable, 4_000L)
         }
-        val root = rootContainer ?: return
-        val lp = ballParams ?: return
+
+        val screenW = resources.displayMetrics.widthPixels
+        if (dockedRight) {
+            // 展开时往左让出菜单宽度，收起时贴紧右边缘
+            val estWidth = if (expanded) dp(122) else dp(18)
+            lp.x = (screenW - estWidth).coerceAtLeast(0)
+        } else {
+            lp.x = 0
+        }
         runCatching { wm.updateViewLayout(root, lp) }
     }
 
-    private fun updateBallAppearance() {
+    private fun updateHandleAppearance() {
         val root = rootContainer ?: return
-        val ball = ballContainer ?: return
-        val icon = ballIcon ?: return
-        val label = ballLabel ?: return
-        val dot = statusDot ?: return
+        val bar = handleBar ?: return
         val lp = ballParams ?: return
         val prefs = AdSkipApp.instance.repository.prefs
         val visible = prefs.floatingBallEnabled
         val enabled = prefs.adSkipEnabled
-        val isPill = prefs.ballStyle == PrefsManager.BALL_STYLE_PILL
 
         if (!visible) {
             // 保留透明不拦截触摸的保活窗口，防止国产 ROM 迅速挂起后台服务
@@ -334,61 +329,32 @@ class FloatingBallService : Service() {
         }
 
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        root.alpha = prefs.ballAlpha / 100f
-
-        val strokeColor = if (enabled) Color.parseColor("#CC10B981") else Color.parseColor("#8864748B")
-        val fillColor = if (enabled) Color.parseColor("#E00F172A") else Color.parseColor("#CC1E293B")
-        val iconTint = if (enabled) Color.parseColor("#34D399") else Color.parseColor("#94A3B8")
-        val dotColor = if (enabled) Color.parseColor("#10B981") else Color.parseColor("#94A3B8")
-
-        icon.imageTintList = ColorStateList.valueOf(iconTint)
+        root.alpha = (prefs.ballAlpha / 100f).coerceIn(0.15f, 1f)
         toggleMenuBtn?.text = if (enabled) "暂停跳过" else "开启跳过"
 
-        if (isPill) {
-            label.visibility = View.VISIBLE
-            label.text = if (enabled) "净跃中" else "已暂停"
-            label.setTextColor(if (enabled) Color.parseColor("#ECFDF5") else Color.parseColor("#CBD5E1"))
-            ball.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(38),
-            )
-            ball.setPadding(dp(12), 0, dp(14), 0)
-            ball.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(19).toFloat()
-                setColor(fillColor)
-                setStroke(dp(1), strokeColor)
-            }
-            (dot.layoutParams as? FrameLayout.LayoutParams)?.apply {
-                topMargin = dp(5)
-                marginEnd = dp(6)
-            }
-        } else {
-            label.visibility = View.GONE
-            val sizePx = dp(46)
-            ball.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
-            ball.setPadding(0, 0, 0, 0)
-            ball.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(fillColor)
-                setStroke((1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(2), strokeColor)
-            }
-            (dot.layoutParams as? FrameLayout.LayoutParams)?.apply {
-                topMargin = dp(5)
-                marginEnd = dp(5)
+        // 极简半透明中性细条：开启时柔白带极细暗边（深浅背景都清晰但不抢眼），暂停时淡灰
+        bar.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(2).toFloat()
+            if (enabled) {
+                setColor(Color.parseColor("#C8FFFFFF"))
+                setStroke(1, Color.parseColor("#44000000"))
+            } else {
+                setColor(Color.parseColor("#7094A3B8"))
+                setStroke(1, Color.parseColor("#33000000"))
             }
         }
 
-        dot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(dotColor)
-            setStroke(dp(1), Color.parseColor("#E00F172A"))
+        (bar.layoutParams as? FrameLayout.LayoutParams)?.apply {
+            gravity = Gravity.CENTER_VERTICAL or if (dockedRight) Gravity.END else Gravity.START
+            marginEnd = if (dockedRight) dp(2) else 0
+            marginStart = if (dockedRight) 0 else dp(2)
         }
 
         runCatching { wm.updateViewLayout(root, lp) }
     }
 
-    private fun bindBallTouch(ballView: View, rootView: View, lp: WindowManager.LayoutParams) {
+    private fun bindHandleTouch(hitArea: View, rootView: View, lp: WindowManager.LayoutParams) {
         var downX = 0f
         var downY = 0f
         var startX = 0
@@ -406,7 +372,7 @@ class FloatingBallService : Service() {
             }
         }
 
-        ballView.setOnTouchListener { v, ev ->
+        hitArea.setOnTouchListener { v, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.rawX
@@ -436,7 +402,13 @@ class FloatingBallService : Service() {
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.removeCallbacks(longPressRunnable)
-                    if (!moved && ev.action == MotionEvent.ACTION_UP) {
+                    if (moved) {
+                        // 抬手自动吸附到最近的左/右屏幕边缘
+                        val screenW = resources.displayMetrics.widthPixels
+                        dockedRight = ev.rawX >= screenW / 2f
+                        lp.x = if (dockedRight) (screenW - dp(18)).coerceAtLeast(0) else 0
+                        updateHandleAppearance()
+                    } else if (ev.action == MotionEvent.ACTION_UP) {
                         val now = System.currentTimeMillis()
                         if (now - lastTapAt < 320L) {
                             lastTapAt = 0L
@@ -496,9 +468,8 @@ class FloatingBallService : Service() {
         )
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_skip)
-            .setColor(Color.parseColor("#059669"))
             .setContentTitle(if (prefs.adSkipEnabled) "净跃 AdSkip Pro 运行中" else "净跃 AdSkip Pro 已暂停")
-            .setContentText("点此管理策略/历史；遇到漏跳可点下方一键反馈")
+            .setContentText("点击打开主界面，或点下方一键反馈漏跳")
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(
