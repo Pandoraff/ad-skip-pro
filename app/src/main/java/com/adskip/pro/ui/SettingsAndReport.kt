@@ -65,22 +65,22 @@ fun SettingsTab(repo: AppRepository) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 问题反馈与无感自动诊断
-        CleanCard(modifier = Modifier.fillMaxWidth()) {
+        SectionLabel("诊断与上报")
+        TonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionTitle("问题上报与自动诊断")
-                    StatusBadge(
-                        text = if (repo.prefs.isReportGatewayReady) "通道已就绪" else "未配置",
-                        bgColor = if (repo.prefs.isReportGatewayReady) AdSkipColors.MintWash else AdSkipColors.SlateChipBg,
-                        textColor = if (repo.prefs.isReportGatewayReady) AdSkipColors.Emerald else AdSkipColors.SlateMuted,
+                    Text("云端上报通道", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    StatusPill(
+                        text = if (repo.prefs.isReportGatewayReady) "已就绪" else "未配置",
+                        containerColor = if (repo.prefs.isReportGatewayReady) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = if (repo.prefs.isReportGatewayReady) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -92,7 +92,7 @@ fun SettingsTab(repo: AppRepository) {
                 Text(
                     channelStatus,
                     style = MaterialTheme.typography.bodySmall,
-                    color = AdSkipColors.SlateBody,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 SwitchRow(
@@ -178,10 +178,9 @@ fun SettingsTab(repo: AppRepository) {
             }
         }
 
-        // 保活与维护
-        CleanCard(modifier = Modifier.fillMaxWidth()) {
+        SectionLabel("保活与数据")
+        TonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionTitle("保活与数据维护")
                 SwitchRow(
                     title = "无障碍防杀自动恢复",
                     subtitle = "需通过 ADB 授予 WRITE_SECURE_SETTINGS；系统清理后台时自动恢复服务",
@@ -193,24 +192,22 @@ fun SettingsTab(repo: AppRepository) {
                         else KeepAliveManager.cancelWatch(context)
                     },
                 )
-                HorizontalDivider(color = AdSkipColors.Divider)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    TextButton(
                         onClick = {
                             repo.clearAllHistory()
                             Toast.makeText(context, "已清空本地跳过历史", Toast.LENGTH_SHORT).show()
                         },
-                        shape = RoundedCornerShape(999.dp),
                     ) { Text("清空 7 天历史") }
                 }
             }
         }
 
-        // 已注册规则模块一览
-        CleanCard(modifier = Modifier.fillMaxWidth()) {
+        SectionLabel("内置引擎模块 (${repo.allModules.size})")
+        TonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionTitle("内置模块化规则库", "共注册 ${repo.allModules.size} 个独立可插拔引擎模块")
-                repo.allModules.forEach { mod ->
+                repo.allModules.forEachIndexed { idx, mod ->
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -220,19 +217,20 @@ fun SettingsTab(repo: AppRepository) {
                             Text(
                                 "${mod.moduleId} · ${mod.displayName}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AdSkipColors.SlateTitle,
+                                fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f),
                             )
-                            StatusBadge(mod.costTier.label, AdSkipColors.SlateChipBg, AdSkipColors.SlateBody)
+                            StatusPill(mod.costTier.label)
                         }
                         Text(
                             "子规则(${mod.subRules.size}): ${mod.subRules.joinToString(", ") { it.name }}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = AdSkipColors.SlateMuted,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    HorizontalDivider(color = AdSkipColors.Divider)
+                    if (idx != repo.allModules.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
                 }
             }
         }

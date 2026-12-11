@@ -94,21 +94,20 @@ fun HistoryTab(repo: AppRepository) {
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(
             selectedTabIndex = subTab,
-            containerColor = AdSkipColors.Canvas,
-            contentColor = AdSkipColors.Emerald,
+            containerColor = MaterialTheme.colorScheme.surface,
         ) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("7天历史(${history.size})", fontWeight = FontWeight.Medium) })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("误判豁免(${suppressions.size})", fontWeight = FontWeight.Medium) })
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("7天历史(${history.size})") })
+            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("误判豁免(${suppressions.size})") })
         }
 
         if (subTab == 0) {
-            Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("按 App / 包名 / 规则 / 失败原因筛选") },
+                    placeholder = { Text("搜索 App / 包名 / 规则") },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -119,40 +118,38 @@ fun HistoryTab(repo: AppRepository) {
 
                 if (filteredHistory.isEmpty()) {
                     Text(
-                        "暂无符合条件的历史记录。识别命中（含执行成功、操作失败、反复重试未生效）都会自动保留 7 天，便于排查。",
+                        "暂无符合条件的历史记录。命中与失败记录会自动保留 7 天。",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = AdSkipColors.SlateMuted,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(filteredHistory, key = { it.id }) { rec ->
                             val isProblem = rec.execOutcome != ExecutionOutcome.SUCCESS
-                            val (cardBg, cardBorder) = when (rec.execOutcome) {
-                                ExecutionOutcome.SUCCESS -> AdSkipColors.CardBg to AdSkipColors.CardBorder
-                                ExecutionOutcome.INEFFECTIVE -> Color(0xFFFFFBEB) to Color(0xFFFDE68A)
-                                ExecutionOutcome.ACTION_FAILED -> Color(0xFFFFF1F2) to Color(0xFFFECDD3)
+                            val cardBg = when (rec.execOutcome) {
+                                ExecutionOutcome.SUCCESS -> MaterialTheme.colorScheme.surfaceContainerLow
+                                ExecutionOutcome.INEFFECTIVE -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                                ExecutionOutcome.ACTION_FAILED -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
                             }
-                            val (badgeBg, badgeFg) = when (rec.execOutcome) {
-                                ExecutionOutcome.SUCCESS -> AdSkipColors.MintWash to AdSkipColors.Emerald
-                                ExecutionOutcome.INEFFECTIVE -> AdSkipColors.AmberBg to AdSkipColors.AmberText
-                                ExecutionOutcome.ACTION_FAILED -> AdSkipColors.RoseBg to AdSkipColors.RoseText
+                            val (pillBg, pillFg) = when (rec.execOutcome) {
+                                ExecutionOutcome.SUCCESS -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                                ExecutionOutcome.INEFFECTIVE -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+                                ExecutionOutcome.ACTION_FAILED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
                             }
-                            CleanCard(
+                            TonalCard(
                                 containerColor = cardBg,
-                                borderColor = cardBorder,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { inspectingRecord = rec },
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { inspectingRecord = rec },
                             ) {
-                                Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text("${rec.appName} (${rec.targetAppVersion})", fontWeight = FontWeight.Bold, color = AdSkipColors.SlateTitle)
-                                        StatusBadge(text = rec.execOutcome.label, bgColor = badgeBg, textColor = badgeFg)
+                                        Text("${rec.appName} (${rec.targetAppVersion})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        StatusPill(text = rec.execOutcome.label, containerColor = pillBg, contentColor = pillFg)
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -161,34 +158,32 @@ fun HistoryTab(repo: AppRepository) {
                                         Text(
                                             "${rec.moduleId} · ${rec.ruleId}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = AdSkipColors.Emerald,
-                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.primary,
                                         )
-                                        Text(formatTime(rec.timestamp), style = MaterialTheme.typography.labelSmall, color = AdSkipColors.SlateMuted)
+                                        Text(formatTime(rec.timestamp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Text("${rec.matchReason} · ${rec.actionType} ${rec.actionCoords}", style = MaterialTheme.typography.bodySmall, color = AdSkipColors.SlateBody)
+                                    Text("${rec.matchReason} · ${rec.actionType} ${rec.actionCoords}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     if (rec.failureDetail.isNotBlank()) {
                                         Text(
                                             "诊断: ${rec.failureDetail}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = AdSkipColors.RoseText,
+                                            color = MaterialTheme.colorScheme.error,
                                         )
                                     }
-                                    HorizontalDivider(color = AdSkipColors.Divider)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         val statusLabel = when (rec.feedbackStatus) {
-                                            FeedbackStatus.NORMAL -> if (isProblem) "点击可一键上报此操作失败" else "点击可标记误判或反馈没跳过"
-                                            FeedbackStatus.MARKED_FALSE_POSITIVE -> "已标记误识别并本地放行"
+                                            FeedbackStatus.NORMAL -> if (isProblem) "点击一键上报失败" else "点击可补正或标记误判"
+                                            FeedbackStatus.MARKED_FALSE_POSITIVE -> "已本地放行"
                                             FeedbackStatus.REPORTED -> "已上报排查"
                                         }
                                         Text(
                                             statusLabel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (rec.feedbackStatus == FeedbackStatus.NORMAL) AdSkipColors.SlateMuted else AdSkipColors.Teal,
+                                            color = if (rec.feedbackStatus == FeedbackStatus.NORMAL) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                                         )
                                         TextButton(onClick = { inspectingRecord = rec }) {
                                             Text(if (isProblem) "上报失败" else "排查/补正")
@@ -201,44 +196,41 @@ fun HistoryTab(repo: AppRepository) {
                 }
             }
         } else {
-            Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "命中以下指纹的控件会被引擎 O(1) 自动放行，避免重复误触。可随时撤销。",
+                    "命中以下指纹的控件会被引擎 O(1) 自动放行，可随时撤销。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = AdSkipColors.SlateMuted,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (suppressions.isEmpty()) {
                     Text(
                         "暂无误识别放行规则。",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = AdSkipColors.SlateMuted,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
                     )
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(suppressions, key = { it.id }) { sup ->
                             val (appName, _) = remember(sup.packageName) { repo.resolveAppMeta(sup.packageName) }
-                            CleanCard(modifier = Modifier.fillMaxWidth()) {
+                            TonalCard(modifier = Modifier.fillMaxWidth()) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(15.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text("$appName · ${sup.ruleId}", fontWeight = FontWeight.Bold, color = AdSkipColors.SlateTitle)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("$appName · ${sup.ruleId}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                         Text(
                                             "id=${sup.viewId.ifEmpty { "-" }} txt=${sup.normalizedText.ifEmpty { "-" }} box=${sup.quantizedBounds.ifEmpty { "-" }}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = AdSkipColors.SlateBody,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                         if (sup.note.isNotBlank()) {
-                                            Text(sup.note, style = MaterialTheme.typography.bodySmall, color = AdSkipColors.SlateMuted)
+                                            Text(sup.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
-                                    OutlinedButton(
-                                        onClick = { repo.deleteSuppression(sup.id) },
-                                        shape = RoundedCornerShape(999.dp),
-                                    ) { Text("撤销") }
+                                    TextButton(onClick = { repo.deleteSuppression(sup.id) }) { Text("撤销") }
                                 }
                             }
                         }
