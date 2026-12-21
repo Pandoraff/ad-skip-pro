@@ -8,17 +8,21 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -48,6 +52,7 @@ import kotlin.math.abs
 class FloatingBallService : Service() {
 
     private lateinit var wm: WindowManager
+    private var displayManager: DisplayManager? = null
     private var handleHitArea: FrameLayout? = null
     private var handleBar: LiquidGlassHandleView? = null
     private var handleParams: WindowManager.LayoutParams? = null
@@ -58,9 +63,34 @@ class FloatingBallService : Service() {
     private var debugView: TextView? = null
 
     private var dockedRight = true
+    /** 竖向位置归一化比例（0f..1f），横竖屏切换后按比例自动贴合当前屏幕高度 */
+    private var handleYRatio = -1f
+    private var isDraggingHandle = false
+    private var lastScreenW = 0
+    private var lastScreenH = 0
+    private var lastRotation = -1
     private var menuExpanded = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private val repositionRunnable = Runnable {
+        repositionForCurrentScreen(force = false, collapseOnChange = true)
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) return
+            mainHandler.removeCallbacks(repositionRunnable)
+            repositionForCurrentScreen(force = false, collapseOnChange = true)
+            // 部分 ROM（如 OriginOS）在旋转动画过渡帧才更新 WindowMetrics，补一次延迟复核确保贴边准确
+            mainHandler.postDelayed(repositionRunnable, 160L)
+            mainHandler.postDelayed(repositionRunnable, 380L)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -68,10 +98,20 @@ class FloatingBallService : Service() {
         super.onCreate()
         instance = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        displayManager = getSystemService(DISPLAY_SERVICE) as? DisplayManager
+        displayManager?.registerDisplayListener(displayListener, mainHandler)
         ensureChannel()
         startForeground(NOTIF_ID, buildNotification())
         attachOrUpdateOverlays()
         observeDebugState()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        mainHandler.removeCallbacks(repositionRunnable)
+        repositionForCurrentScreen(force = true, collapseOnChange = true)
+        mainHandler.postDelayed(repositionRunnable, 160L)
+        mainHandler.postDelayed(repositionRunnable, 380L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -83,6 +123,7 @@ class FloatingBallService : Service() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        displayManager?.unregisterDisplayListener(displayListener)
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         collapseFanMenu(animated = false)
@@ -130,7 +171,14 @@ class FloatingBallService : Service() {
                 ),
             )
 
-            val (screenW, _) = currentScreenSize()
+            val (screenW, screenH) = currentScreenSize()
+            lastScreenW = screenW
+            lastScreenH = screenH
+            lastRotation = currentDisplayRotation()
+            if (handleYRatio < 0f) {
+                val usable = (screenH - handleHeightPx() - handleSafeMarginY() * 2).coerceAtLeast(1)
+                handleYRatio = ((dp(260) - handleSafeMarginY()).toFloat() / usable).coerceIn(0f, 1f)
+            }
             val lp = WindowManager.LayoutParams(
                 dp(22),
                 dp(60),
@@ -138,11 +186,14 @@ class FloatingBallService : Service() {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = (screenW - dp(22)).coerceAtLeast(0)
-                y = dp(260)
+                gravity = Gravity.TOP or if (dockedRight) Gravity.END else Gravity.START
+                x = 0
+                y = computeDockedY(screenH)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    fitInsetsTypes = 0
                 }
             }
 
@@ -333,6 +384,9 @@ class FloatingBallService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+            }
         }
 
         // 展开瞬间隐藏侧边条，由液态玻璃画布无缝承接侧边条水滴并分裂出 4 枚气泡
@@ -396,17 +450,63 @@ class FloatingBallService : Service() {
         hit.visibility = if (menuExpanded) View.INVISIBLE else View.VISIBLE
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         hit.alpha = (prefs.ballAlpha / 100f).coerceIn(0.25f, 1f)
+        if (!isDraggingHandle) {
+            val (screenW, screenH) = currentScreenSize()
+            lastScreenW = screenW
+            lastScreenH = screenH
+            lastRotation = currentDisplayRotation()
+            applyDockedHandleLayout(lp, screenH)
+        }
         bar.setVisualState(enabled = enabled, dockedRight = dockedRight)
         runCatching { wm.updateViewLayout(hit, lp) }
     }
 
+    private fun repositionForCurrentScreen(force: Boolean, collapseOnChange: Boolean) {
+        if (isDraggingHandle) return
+        val (screenW, screenH) = currentScreenSize()
+        val rotation = currentDisplayRotation()
+        val changed = screenW != lastScreenW || screenH != lastScreenH || rotation != lastRotation
+        if (!force && !changed) return
+
+        lastScreenW = screenW
+        lastScreenH = screenH
+        lastRotation = rotation
+        if (collapseOnChange && changed && menuExpanded) {
+            collapseFanMenu(animated = false)
+        }
+        updateHandleAppearance()
+    }
+
+    private fun applyDockedHandleLayout(lp: WindowManager.LayoutParams, screenH: Int) {
+        // 使用 Gravity.END / Gravity.START 原生贴边，横竖屏与分辨率变化时绝不会漂移到屏幕中间
+        lp.gravity = Gravity.TOP or if (dockedRight) Gravity.END else Gravity.START
+        lp.x = 0
+        lp.y = computeDockedY(screenH)
+    }
+
+    private fun computeDockedY(screenH: Int): Int {
+        val margin = handleSafeMarginY()
+        val maxY = (screenH - handleHeightPx() - margin).coerceAtLeast(margin)
+        val usable = (maxY - margin).coerceAtLeast(0)
+        val ratio = (if (handleYRatio < 0f) 0.35f else handleYRatio).coerceIn(0f, 1f)
+        return (margin + ratio * usable).toInt().coerceIn(margin, maxY)
+    }
+
+    private fun handleWidthPx(): Int = dp(22)
+
+    private fun handleHeightPx(): Int = dp(60)
+
+    private fun handleSafeMarginY(): Int = dp(24)
+
     private fun bindHandleTouch(hitArea: View, lp: WindowManager.LayoutParams) {
         var downX = 0f
         var downY = 0f
+        var lastRawX = 0f
         var startX = 0
         var startY = 0
         var moved = false
         var lastTapAt = 0L
+        val screenLoc = IntArray(2)
         val longPressRunnable = Runnable {
             if (!moved) {
                 collapseFanMenu(animated = false)
@@ -423,25 +523,33 @@ class FloatingBallService : Service() {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.rawX
                     downY = ev.rawY
-                    startX = lp.x
-                    startY = lp.y
+                    lastRawX = ev.rawX
+                    // 停靠态下 lp.x 为相对边缘偏移（0），拖拽起始坐标须取真实屏幕坐标
+                    v.getLocationOnScreen(screenLoc)
+                    startX = screenLoc[0]
+                    startY = screenLoc[1]
                     moved = false
+                    isDraggingHandle = false
                     handleBar?.setPressedVisual(true)
                     v.postDelayed(longPressRunnable, 550L)
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    lastRawX = ev.rawX
                     val dx = (ev.rawX - downX).toInt()
                     val dy = (ev.rawY - downY).toInt()
                     if (abs(dx) > 10 || abs(dy) > 10) {
                         moved = true
+                        isDraggingHandle = true
                         v.removeCallbacks(longPressRunnable)
                         if (menuExpanded) collapseFanMenu(animated = false)
                     }
                     if (moved) {
-                        lp.x = startX + dx
-                        lp.y = startY + dy
+                        val (screenW, screenH) = currentScreenSize()
+                        lp.gravity = Gravity.TOP or Gravity.START
+                        lp.x = (startX + dx).coerceIn(0, (screenW - handleWidthPx()).coerceAtLeast(0))
+                        lp.y = (startY + dy).coerceIn(0, (screenH - handleHeightPx()).coerceAtLeast(0))
                         runCatching { wm.updateViewLayout(v, lp) }
                     }
                     true
@@ -451,9 +559,14 @@ class FloatingBallService : Service() {
                     v.removeCallbacks(longPressRunnable)
                     handleBar?.setPressedVisual(false)
                     if (moved) {
-                        val (screenW, _) = currentScreenSize()
-                        dockedRight = ev.rawX >= screenW / 2f
-                        lp.x = if (dockedRight) (screenW - dp(22)).coerceAtLeast(0) else 0
+                        isDraggingHandle = false
+                        val (screenW, screenH) = currentScreenSize()
+                        val refX = if (ev.action == MotionEvent.ACTION_UP) ev.rawX else lastRawX
+                        dockedRight = refX >= screenW / 2f
+                        val margin = handleSafeMarginY()
+                        val maxY = (screenH - handleHeightPx() - margin).coerceAtLeast(margin)
+                        val usable = (maxY - margin).coerceAtLeast(1)
+                        handleYRatio = ((lp.y - margin).toFloat() / usable).coerceIn(0f, 1f)
                         updateHandleAppearance()
                     } else if (ev.action == MotionEvent.ACTION_UP) {
                         val now = System.currentTimeMillis()
@@ -479,9 +592,21 @@ class FloatingBallService : Service() {
             val b = wm.currentWindowMetrics.bounds
             b.width() to b.height()
         } else {
-            val dm = resources.displayMetrics
-            dm.widthPixels to dm.heightPixels
+            val p = Point()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealSize(p)
+            p.x to p.y
         }
+    }
+
+    private fun currentDisplayRotation(): Int {
+        return runCatching {
+            val disp = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+            disp?.rotation ?: run {
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.rotation
+            }
+        }.getOrDefault(-1)
     }
 
     private fun openMain() {
