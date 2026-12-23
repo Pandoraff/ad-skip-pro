@@ -84,7 +84,7 @@ object Desensitizer {
         appendLine("- **命中模块 / 子规则**: `${record.moduleId}` / `${record.ruleId}`")
         appendLine("- **命中原因**: `${record.matchReason}`")
         appendLine("- **执行动作**: `${record.actionType}` `${record.actionCoords}`")
-        appendLine("- **客户端环境**: AdSkip Pro `$appVersion` | $deviceInfo")
+        appendLine("- **客户端环境**: 米跳跳 `$appVersion` | $deviceInfo")
         appendLine()
         appendLine("### 脱敏节点指纹")
         appendLine("```text")
@@ -122,7 +122,7 @@ object Desensitizer {
         if (record.failureDetail.isNotBlank()) {
             appendLine("- **失败 / 未生效详情**: `${record.failureDetail}`")
         }
-        appendLine("- **客户端环境**: AdSkip Pro `$appVersion` | $deviceInfo")
+        appendLine("- **客户端环境**: 米跳跳 `$appVersion` | $deviceInfo")
         appendLine()
         appendLine("### 脱敏目标控件指纹")
         appendLine("```text")
@@ -155,7 +155,7 @@ object Desensitizer {
         if (userNote.isNotBlank()) appendLine("- **用户补充**: ${sanitizeShortText(userNote, 160)}")
         appendLine("- **目标 App**: `$appName` (`${snapshot.packageName}`) ver=`$targetAppVersion`")
         appendLine("- **当前策略与诊断**: `$routeSummary`")
-        appendLine("- **客户端环境**: AdSkip Pro `$appVersion` | $deviceInfo")
+        appendLine("- **客户端环境**: 米跳跳 `$appVersion` | $deviceInfo")
         if (diagnosticExtra.isNotBlank()) {
             appendLine()
             appendLine("### 窗口与视觉诊断")

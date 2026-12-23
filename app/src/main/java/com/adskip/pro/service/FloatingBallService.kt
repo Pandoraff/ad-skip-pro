@@ -626,7 +626,7 @@ class FloatingBallService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         val ch = NotificationChannel(
             CHANNEL_ID,
-            "净跃广告跳过常驻服务",
+            "米跳跳广告跳过常驻服务",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "保持无障碍后台稳定，并提供一键反馈未跳过广告入口"
@@ -650,7 +650,7 @@ class FloatingBallService : Service() {
         )
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_skip)
-            .setContentTitle(if (prefs.adSkipEnabled) "净跃 AdSkip Pro 运行中" else "净跃 AdSkip Pro 已暂停")
+            .setContentTitle(if (prefs.adSkipEnabled) "米跳跳运行中" else "米跳跳已暂停")
             .setContentText("点击打开主界面，或点下方一键反馈漏跳")
             .setContentIntent(openPending)
             .setOngoing(true)
