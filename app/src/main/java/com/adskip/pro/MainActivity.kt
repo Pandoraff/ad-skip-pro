@@ -10,9 +10,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
@@ -22,11 +28,8 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +41,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.adskip.pro.service.FloatingBallService
 import com.adskip.pro.service.KeepAliveManager
 import com.adskip.pro.ui.AdSkipProTheme
@@ -47,6 +52,7 @@ import com.adskip.pro.ui.LiquidGlassBottomBar
 import com.adskip.pro.ui.LiquidNavItem
 import com.adskip.pro.ui.MissedAdReportDialog
 import com.adskip.pro.ui.PolicyTab
+import com.adskip.pro.ui.RiceMascotIcon
 import com.adskip.pro.ui.SettingsTab
 
 class MainActivity : ComponentActivity() {
@@ -61,7 +67,6 @@ class MainActivity : ComponentActivity() {
         refreshTick++
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -96,24 +101,31 @@ class MainActivity : ComponentActivity() {
                                 drawLayer(contentLayer)
                             },
                     ) {
-                        TopAppBar(
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                titleContentColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            title = {
-                                Text(
-                                    text = when (activeTab) {
-                                        0 -> "净跃"
-                                        1 -> "策略"
-                                        2 -> "历史"
-                                        else -> "设置"
-                                    },
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            },
-                        )
+                        // 极简品牌顶栏：首页展示奶白米粒吉祥物 + 米跳跳
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (activeTab == 0) {
+                                RiceMascotIcon(modifier = Modifier.size(34.dp))
+                            }
+                            Text(
+                                text = when (activeTab) {
+                                    0 -> "米跳跳"
+                                    1 -> "策略"
+                                    2 -> "历史"
+                                    else -> "设置"
+                                },
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                letterSpacing = (-0.5).sp,
+                            )
+                        }
 
                         Box(modifier = Modifier.weight(1f)) {
                             when (activeTab) {
@@ -165,7 +177,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshTick++
-        // 进入净跃主界面自动隐藏侧边悬浮条
+        // 进入米跳跳主界面自动隐藏侧边悬浮条
         FloatingBallService.setAppForeground(this, true)
         KeepAliveManager.restoreNow(this)
         val repo = AdSkipApp.instance.repository
@@ -178,7 +190,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // 离开净跃主界面时自动恢复侧边液态玻璃细条
+        // 离开米跳跳主界面时自动恢复侧边液态玻璃细条
         FloatingBallService.setAppForeground(this, false)
     }
 
