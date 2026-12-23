@@ -183,8 +183,10 @@ class MainActivity : ComponentActivity() {
         val repo = AdSkipApp.instance.repository
         repo.flushPendingReportsAsync()
         val prefs = repo.prefs
-        if (Settings.canDrawOverlays(this) && (prefs.floatingBallEnabled || prefs.debugOverlayEnabled)) {
-            FloatingBallService.startOrUpdate(this)
+        if ((prefs.floatingBallEnabled || prefs.debugOverlayEnabled) &&
+            (com.adskip.pro.service.AdSkipAccessibilityService.instance != null || Settings.canDrawOverlays(this))
+        ) {
+            FloatingBallService.ensureRunning(this)
         }
     }
 

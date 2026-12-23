@@ -181,11 +181,11 @@ fun HomeTab(
                             repo.prefs.adSkipEnabled = on
                             if (on) {
                                 KeepAliveManager.scheduleWatch(context)
-                                if (overlayOk && (ballEnabled || debugEnabled)) FloatingBallService.startOrUpdate(context)
+                                if ((a11yOk || overlayOk) && (ballEnabled || debugEnabled)) FloatingBallService.ensureRunning(context)
                             } else {
                                 KeepAliveManager.cancelWatch(context)
                                 if (!ballEnabled && !debugEnabled) FloatingBallService.stop(context)
-                                else if (overlayOk) FloatingBallService.startOrUpdate(context)
+                                else if (a11yOk || overlayOk) FloatingBallService.ensureRunning(context)
                             }
                         },
                     )
@@ -422,8 +422,8 @@ fun HomeTab(
                         onCheckedChange = { on ->
                             ballEnabled = on
                             repo.prefs.floatingBallEnabled = on
-                            if (overlayOk) {
-                                if (on || skipEnabled || debugEnabled) FloatingBallService.startOrUpdate(context)
+                            if (a11yOk || overlayOk) {
+                                if (on || skipEnabled || debugEnabled) FloatingBallService.ensureRunning(context)
                                 else FloatingBallService.stop(context)
                             }
                         },
@@ -463,7 +463,7 @@ fun HomeTab(
                             onValueChange = { step ->
                                 ballAlpha = step
                                 repo.prefs.ballAlpha = step
-                                if (overlayOk) FloatingBallService.startOrUpdate(context)
+                                FloatingBallService.updateHandleAppearanceIfRunning()
                             },
                         )
                     }
@@ -497,7 +497,7 @@ fun HomeTab(
                         onCheckedChange = { on ->
                             debugEnabled = on
                             repo.prefs.debugOverlayEnabled = on
-                            if (overlayOk) FloatingBallService.startOrUpdate(context)
+                            if (a11yOk || overlayOk) FloatingBallService.ensureRunning(context)
                         },
                     )
                 }
