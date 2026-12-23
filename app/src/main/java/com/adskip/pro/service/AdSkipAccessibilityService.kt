@@ -69,7 +69,7 @@ class AdSkipAccessibilityService : AccessibilityService() {
         KeepAliveManager.scheduleWatch(this)
         val prefs = AdSkipApp.instance.repository.prefs
         if (prefs.floatingBallEnabled || prefs.debugOverlayEnabled) {
-            FloatingBallService.startOrUpdate(this)
+            FloatingBallService.onAccessibilityConnected(this)
         }
     }
 
@@ -82,7 +82,10 @@ class AdSkipAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         visionExecutor.shutdownNow()
-        if (instance === this) instance = null
+        if (instance === this) {
+            FloatingBallService.onAccessibilityDisconnected()
+            instance = null
+        }
         KeepAliveManager.restoreSoon(this)
         super.onDestroy()
     }

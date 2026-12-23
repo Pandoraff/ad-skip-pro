@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 米跳跳状态栏/通知极简白底剪影（圆润米粒 + 镂空双眼 + 右上星闪） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M11.8,4.6 C15.8,4.8 18.4,8.2 18.0,13.2 C17.6,18.0 14.5,20.8 10.6,20.6 C6.5,20.4 3.9,17.4 4.2,12.6 C4.5,7.8 7.8,4.4 11.8,4.6 Z M8.1,12.3 a1.05,1.2 0 1,0 2.1,0 a1.05,1.2 0 1,0 -2.1,0 Z M12.5,12.7 a1.05,1.2 0 1,0 2.1,0 a1.05,1.2 0 1,0 -2.1,0 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M19.8,2.6 L20.45,4.55 L22.4,5.2 L20.45,5.85 L19.8,7.8 L19.15,5.85 L17.2,5.2 L19.15,4.55 Z" />
+</vector>

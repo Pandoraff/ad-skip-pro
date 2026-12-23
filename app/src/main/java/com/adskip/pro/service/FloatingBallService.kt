@@ -56,11 +56,17 @@ class FloatingBallService : Service() {
     private var handleHitArea: FrameLayout? = null
     private var handleBar: LiquidGlassHandleView? = null
     private var handleParams: WindowManager.LayoutParams? = null
+    private var handleWm: WindowManager? = null
+    private var handleOverlayType: Int = 0
 
     private var fanOverlay: LiquidGlassFanView? = null
+    private var fanWm: WindowManager? = null
     private var fanBackdropBitmap: Bitmap? = null
     private var expandingToken = 0L
     private var debugView: TextView? = null
+    private var debugWm: WindowManager? = null
+    private var debugOverlayType: Int = 0
+    private var lastNotifSkipEnabled: Boolean? = null
 
     private var dockedRight = true
     /** 竖向位置归一化比例（0f..1f），横竖屏切换后按比例自动贴合当前屏幕高度 */
@@ -101,6 +107,8 @@ class FloatingBallService : Service() {
         displayManager = getSystemService(DISPLAY_SERVICE) as? DisplayManager
         displayManager?.registerDisplayListener(displayListener, mainHandler)
         ensureChannel()
+        val prefs = AdSkipApp.instance.repository.prefs
+        lastNotifSkipEnabled = prefs.adSkipEnabled
         startForeground(NOTIF_ID, buildNotification())
         attachOrUpdateOverlays()
         observeDebugState()
@@ -116,8 +124,7 @@ class FloatingBallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         attachOrUpdateOverlays()
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification())
+        updateNotificationIfChanged()
         return START_STICKY
     }
 
@@ -127,36 +134,71 @@ class FloatingBallService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         collapseFanMenu(animated = false)
-        detachView(handleHitArea)
-        detachView(debugView)
-        handleHitArea = null
-        handleBar = null
-        debugView = null
+        detachHandle()
+        detachDebugView()
         super.onDestroy()
     }
 
     private fun observeDebugState() {
         serviceScope.launch {
             AdSkipApp.instance.repository.liveDebug.collect { st ->
-                val tv = debugView ?: return@collect
                 val prefs = AdSkipApp.instance.repository.prefs
-                tv.visibility = if (prefs.debugOverlayEnabled) View.VISIBLE else View.GONE
-                if (prefs.debugOverlayEnabled) {
-                    val modeTag = if (!prefs.adSkipEnabled) "【仅调试·不执行】\n" else ""
-                    val visionLine = if (st.visionSummary.isNotBlank()) "\n视觉: ${st.visionSummary}" else ""
-                    tv.text = "${modeTag}pkg=${st.packageName} [${st.routeMode}]\n" +
-                        "mods=${st.activeModules}\n" +
-                        "${st.nodesSummary}\n" +
-                        "→ ${st.decisionSummary}$visionLine"
+                if (!prefs.debugOverlayEnabled) {
+                    if (debugView != null) detachDebugView()
+                    return@collect
                 }
+                val tv = debugView ?: return@collect
+                tv.visibility = View.VISIBLE
+                val modeTag = if (!prefs.adSkipEnabled) "【仅调试·不执行】\n" else ""
+                val visionLine = if (st.visionSummary.isNotBlank()) "\n视觉: ${st.visionSummary}" else ""
+                tv.text = "${modeTag}pkg=${st.packageName} [${st.routeMode}]\n" +
+                    "mods=${st.activeModules}\n" +
+                    "${st.nodesSummary}\n" +
+                    "→ ${st.decisionSummary}$visionLine"
             }
         }
     }
 
+    /**
+     * 优先使用无障碍服务自身的 WindowManager + TYPE_ACCESSIBILITY_OVERLAY：
+     * - 无需 SYSTEM_ALERT_WINDOW，不会触发系统通知中心第一行「正在其他应用的上层显示…」提醒；
+     * - 仅在无障碍服务未连接且已获悬浮窗权限时平滑回退到 TYPE_APPLICATION_OVERLAY。
+     */
+    private fun resolveOverlayTarget(): Pair<WindowManager, Int>? {
+        val a11ySvc = AdSkipAccessibilityService.instance
+        if (a11ySvc != null) {
+            val a11yWm = a11ySvc.getSystemService(WINDOW_SERVICE) as? WindowManager
+            if (a11yWm != null) {
+                return a11yWm to WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            }
+        }
+        return if (Settings.canDrawOverlays(this)) {
+            wm to WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            null
+        }
+    }
+
+    private fun migrateOverlaysIfNeeded(targetWm: WindowManager, overlayType: Int) {
+        if (handleHitArea != null && (handleWm !== targetWm || handleOverlayType != overlayType)) {
+            collapseFanMenu(animated = false)
+            detachHandle()
+        }
+        if (debugView != null && debugWm !== targetWm) {
+            detachDebugView()
+        }
+    }
+
     private fun attachOrUpdateOverlays() {
-        if (!Settings.canDrawOverlays(this)) return
+        val target = resolveOverlayTarget() ?: run {
+            collapseFanMenu(animated = false)
+            detachHandle()
+            detachDebugView()
+            return
+        }
+        val (targetWm, overlayType) = target
+        migrateOverlaysIfNeeded(targetWm, overlayType)
         val prefs = AdSkipApp.instance.repository.prefs
-        val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 
         if (handleHitArea == null) {
             val hitArea = FrameLayout(this).apply {
@@ -171,7 +213,7 @@ class FloatingBallService : Service() {
                 ),
             )
 
-            val (screenW, screenH) = currentScreenSize()
+            val (screenW, screenH) = currentScreenSize(targetWm)
             lastScreenW = screenW
             lastScreenH = screenH
             lastRotation = currentDisplayRotation()
@@ -198,51 +240,102 @@ class FloatingBallService : Service() {
             }
 
             bindHandleTouch(hitArea, lp)
-            runCatching { wm.addView(hitArea, lp) }
+            var usedWm = targetWm
+            var usedType = overlayType
+            val added = runCatching { targetWm.addView(hitArea, lp) }.isSuccess
+            if (!added && overlayType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY && Settings.canDrawOverlays(this)) {
+                lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                if (runCatching { wm.addView(hitArea, lp) }.isSuccess) {
+                    usedWm = wm
+                    usedType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                } else {
+                    return
+                }
+            } else if (!added) {
+                return
+            }
             handleHitArea = hitArea
             handleBar = bar
             handleParams = lp
+            handleWm = usedWm
+            handleOverlayType = usedType
         }
         updateHandleAppearance()
 
-        if (debugView == null) {
-            val dbg = TextView(this).apply {
-                setTextColor(Color.parseColor("#E4E4E7"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                typeface = Typeface.MONOSPACE
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#D918181B"))
-                    cornerRadius = dp(12).toFloat()
+        // 仅在开启调试浮层时挂载窗口，关闭时立即移除，避免多余叠加层常驻
+        if (prefs.debugOverlayEnabled) {
+            if (debugView == null) {
+                val dbg = TextView(this).apply {
+                    setTextColor(Color.parseColor("#E4E4E7"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    typeface = Typeface.MONOSPACE
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#D918181B"))
+                        cornerRadius = dp(12).toFloat()
+                    }
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    visibility = View.VISIBLE
+                    text = "调试浮层已开启，等待前台事件…"
                 }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                visibility = if (prefs.debugOverlayEnabled) View.VISIBLE else View.GONE
-                text = "调试浮层已开启，等待前台事件…"
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    overlayType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.END
+                    x = dp(10)
+                    y = dp(52)
+                }
+                val added = runCatching { targetWm.addView(dbg, lp) }.isSuccess
+                if (added) {
+                    debugView = dbg
+                    debugWm = targetWm
+                    debugOverlayType = overlayType
+                } else if (overlayType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY && Settings.canDrawOverlays(this)) {
+                    lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    if (runCatching { wm.addView(dbg, lp) }.isSuccess) {
+                        debugView = dbg
+                        debugWm = wm
+                        debugOverlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    }
+                }
+            } else {
+                debugView?.visibility = View.VISIBLE
             }
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                overlayType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                x = dp(10)
-                y = dp(52)
-            }
-            runCatching { wm.addView(dbg, lp) }
-            debugView = dbg
         } else {
-            debugView?.visibility = if (prefs.debugOverlayEnabled) View.VISIBLE else View.GONE
+            detachDebugView()
         }
+    }
+
+    private fun detachHandle() {
+        val v = handleHitArea
+        val ownerWm = handleWm ?: wm
+        if (v != null) runCatching { ownerWm.removeView(v) }
+        handleHitArea = null
+        handleBar = null
+        handleParams = null
+        handleWm = null
+        handleOverlayType = 0
+    }
+
+    private fun detachDebugView() {
+        val v = debugView
+        val ownerWm = debugWm ?: wm
+        if (v != null) runCatching { ownerWm.removeView(v) }
+        debugView = null
+        debugWm = null
+        debugOverlayType = 0
     }
 
     /** 先抓一张干净的底层屏幕快照用于液态玻璃实时折射，再从侧边条中心水滴分裂展开 4 枚液态玻璃气泡 */
     private fun requestExpandFanMenu() {
         if (menuExpanded) return
-        if (!Settings.canDrawOverlays(this)) return
+        if (resolveOverlayTarget() == null) return
         val token = ++expandingToken
         val svc = AdSkipAccessibilityService.instance
         if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -286,11 +379,15 @@ class FloatingBallService : Service() {
             runCatching { backdrop?.recycle() }
             return
         }
+        val target = resolveOverlayTarget() ?: run {
+            runCatching { backdrop?.recycle() }
+            return
+        }
+        val (targetWm, overlayType) = target
         menuExpanded = true
         replaceBackdropBitmap(backdrop)
 
-        val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        val (screenW, screenH) = currentScreenSize()
+        val (screenW, screenH) = currentScreenSize(targetWm)
 
         // 精确读取侧边液态玻璃细条在屏幕上的真实中心坐标（消除状态栏/挖孔屏坐标偏差）
         val bar = handleBar
@@ -316,6 +413,7 @@ class FloatingBallService : Service() {
             ) {
                 prefs.adSkipEnabled = !prefs.adSkipEnabled
                 updateHandleAppearance()
+                updateNotificationIfChanged()
                 collapseFanMenu(animated = true)
                 Toast.makeText(
                     this,
@@ -340,7 +438,7 @@ class FloatingBallService : Service() {
                 highlighted = prefs.debugOverlayEnabled,
             ) {
                 prefs.debugOverlayEnabled = !prefs.debugOverlayEnabled
-                debugView?.visibility = if (prefs.debugOverlayEnabled) View.VISIBLE else View.GONE
+                attachOrUpdateOverlays()
                 collapseFanMenu(animated = true)
                 Toast.makeText(
                     this,
@@ -391,8 +489,26 @@ class FloatingBallService : Service() {
 
         // 展开瞬间隐藏侧边条，由液态玻璃画布无缝承接侧边条水滴并分裂出 4 枚气泡
         handleHitArea?.visibility = View.INVISIBLE
-        runCatching { wm.addView(fanView, overlayLp) }
+        var usedFanWm = targetWm
+        val added = runCatching { targetWm.addView(fanView, overlayLp) }.isSuccess
+        if (!added && overlayType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY && Settings.canDrawOverlays(this)) {
+            overlayLp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            if (runCatching { wm.addView(fanView, overlayLp) }.isSuccess) {
+                usedFanWm = wm
+            } else {
+                menuExpanded = false
+                replaceBackdropBitmap(null)
+                updateHandleAppearance()
+                return
+            }
+        } else if (!added) {
+            menuExpanded = false
+            replaceBackdropBitmap(null)
+            updateHandleAppearance()
+            return
+        }
         fanOverlay = fanView
+        fanWm = usedFanWm
         fanView.startExpandAnimation()
     }
 
@@ -417,10 +533,12 @@ class FloatingBallService : Service() {
     private fun finishCollapseImmediate() {
         menuExpanded = false
         val overlay = fanOverlay
+        val ownerWm = fanWm ?: wm
         fanOverlay = null
+        fanWm = null
         if (overlay != null) {
-            runCatching { wm.removeViewImmediate(overlay) }
-                .onFailure { detachView(overlay) }
+            runCatching { ownerWm.removeViewImmediate(overlay) }
+                .onFailure { runCatching { ownerWm.removeView(overlay) } }
         }
         replaceBackdropBitmap(null)
         // 水滴融回后仅在非本 App 前台且开启侧边条时恢复显示，避免叠加重影
@@ -431,6 +549,7 @@ class FloatingBallService : Service() {
         val hit = handleHitArea ?: return
         val bar = handleBar ?: return
         val lp = handleParams ?: return
+        val ownerWm = handleWm ?: wm
         val prefs = AdSkipApp.instance.repository.prefs
         val visible = prefs.floatingBallEnabled && !isAppForeground
         val enabled = prefs.adSkipEnabled
@@ -442,23 +561,23 @@ class FloatingBallService : Service() {
             lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            runCatching { wm.updateViewLayout(hit, lp) }
+            runCatching { ownerWm.updateViewLayout(hit, lp) }
             return
         }
 
         // 扇面展开或收起动画期间保持原侧边条隐身，绝不提前露出双层侧边条
         hit.visibility = if (menuExpanded) View.INVISIBLE else View.VISIBLE
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        hit.alpha = (prefs.ballAlpha / 100f).coerceIn(0.25f, 1f)
+        hit.alpha = (prefs.ballAlpha / 100f).coerceIn(0.15f, 1f)
         if (!isDraggingHandle) {
-            val (screenW, screenH) = currentScreenSize()
+            val (screenW, screenH) = currentScreenSize(ownerWm)
             lastScreenW = screenW
             lastScreenH = screenH
             lastRotation = currentDisplayRotation()
             applyDockedHandleLayout(lp, screenH)
         }
         bar.setVisualState(enabled = enabled, dockedRight = dockedRight)
-        runCatching { wm.updateViewLayout(hit, lp) }
+        runCatching { ownerWm.updateViewLayout(hit, lp) }
     }
 
     private fun repositionForCurrentScreen(force: Boolean, collapseOnChange: Boolean) {
@@ -546,11 +665,12 @@ class FloatingBallService : Service() {
                         if (menuExpanded) collapseFanMenu(animated = false)
                     }
                     if (moved) {
-                        val (screenW, screenH) = currentScreenSize()
+                        val ownerWm = handleWm ?: wm
+                        val (screenW, screenH) = currentScreenSize(ownerWm)
                         lp.gravity = Gravity.TOP or Gravity.START
                         lp.x = (startX + dx).coerceIn(0, (screenW - handleWidthPx()).coerceAtLeast(0))
                         lp.y = (startY + dy).coerceIn(0, (screenH - handleHeightPx()).coerceAtLeast(0))
-                        runCatching { wm.updateViewLayout(v, lp) }
+                        runCatching { ownerWm.updateViewLayout(v, lp) }
                     }
                     true
                 }
@@ -587,14 +707,14 @@ class FloatingBallService : Service() {
         }
     }
 
-    private fun currentScreenSize(): Pair<Int, Int> {
+    private fun currentScreenSize(targetWm: WindowManager = handleWm ?: wm): Pair<Int, Int> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val b = wm.currentWindowMetrics.bounds
+            val b = targetWm.currentWindowMetrics.bounds
             b.width() to b.height()
         } else {
             val p = Point()
             @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealSize(p)
+            targetWm.defaultDisplay.getRealSize(p)
             p.x to p.y
         }
     }
@@ -616,22 +736,30 @@ class FloatingBallService : Service() {
         startActivity(intent)
     }
 
-    private fun detachView(v: View?) {
-        if (v != null) runCatching { wm.removeView(v) }
-    }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun ensureChannel() {
         val nm = getSystemService(NotificationManager::class.java)
+        // 清理旧渠道与旧常驻通知，强制 OriginOS 等 ROM 刷新为新版米跳跳图标
+        runCatching { nm.cancel(LEGACY_NOTIF_ID) }
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
         val ch = NotificationChannel(
             CHANNEL_ID,
             "米跳跳广告跳过常驻服务",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "保持无障碍后台稳定，并提供一键反馈未跳过广告入口"
+            setShowBadge(false)
         }
         nm.createNotificationChannel(ch)
+    }
+
+    private fun updateNotificationIfChanged() {
+        val enabled = AdSkipApp.instance.repository.prefs.adSkipEnabled
+        if (lastNotifSkipEnabled == enabled) return
+        lastNotifSkipEnabled = enabled
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification())
     }
 
     private fun buildNotification(): Notification {
@@ -649,7 +777,9 @@ class FloatingBallService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notif_skip)
+            .setSmallIcon(R.drawable.ic_notif_rice)
+            .setColor(Color.parseColor("#10B981"))
+            .setOnlyAlertOnce(true)
             .setContentTitle(if (prefs.adSkipEnabled) "米跳跳运行中" else "米跳跳已暂停")
             .setContentText("点击打开主界面，或点下方一键反馈漏跳")
             .setContentIntent(openPending)
@@ -665,8 +795,10 @@ class FloatingBallService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "ad_skip_pro_fgs"
-        private const val NOTIF_ID = 2001
+        private const val LEGACY_CHANNEL_ID = "ad_skip_pro_fgs"
+        private const val LEGACY_NOTIF_ID = 2001
+        private const val CHANNEL_ID = "mitiaotiao_fgs_v2"
+        private const val NOTIF_ID = 2002
         const val ACTION_CAPTURE_MISSED = "com.adskip.pro.ACTION_CAPTURE_MISSED"
 
         @Volatile
@@ -676,7 +808,7 @@ class FloatingBallService : Service() {
         var isAppForeground: Boolean = false
             private set
 
-        /** 净跃主界面进入前台时自动隐藏侧边条，切出到其他应用或桌面时自动恢复 */
+        /** 米跳跳主界面进入前台时自动隐藏侧边条，切出到其他应用或桌面时自动恢复 */
         fun setAppForeground(context: Context, foreground: Boolean) {
             isAppForeground = foreground
             val running = instance
@@ -684,10 +816,63 @@ class FloatingBallService : Service() {
                 running.mainHandler.post { running.updateHandleAppearance() }
             } else if (!foreground) {
                 val prefs = AdSkipApp.instance.repository.prefs
-                if (Settings.canDrawOverlays(context) && (prefs.floatingBallEnabled || prefs.debugOverlayEnabled)) {
+                if ((prefs.floatingBallEnabled || prefs.debugOverlayEnabled) &&
+                    (AdSkipAccessibilityService.instance != null || Settings.canDrawOverlays(context))
+                ) {
                     startOrUpdate(context)
                 }
             }
+        }
+
+        /** 无障碍连接后将浮层平滑迁移至 TYPE_ACCESSIBILITY_OVERLAY，彻底消除系统叠加层提醒 */
+        fun onAccessibilityConnected(context: Context) {
+            val running = instance
+            if (running != null) {
+                running.mainHandler.post {
+                    running.attachOrUpdateOverlays()
+                    running.updateNotificationIfChanged()
+                }
+            } else {
+                startOrUpdate(context)
+            }
+        }
+
+        /** 无障碍断开前清理挂载在其 WindowManager 上的浮层，防止窗口令牌失效 */
+        fun onAccessibilityDisconnected() {
+            val running = instance ?: return
+            val cleanup = Runnable {
+                if (running.handleOverlayType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+                    running.collapseFanMenu(animated = false)
+                    running.detachHandle()
+                }
+                if (running.debugOverlayType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+                    running.detachDebugView()
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                cleanup.run()
+            } else {
+                running.mainHandler.post(cleanup)
+            }
+        }
+
+        /** 仅在未运行时启动服务；已运行时不反复触发 onStartCommand 与通知刷新 */
+        fun ensureRunning(context: Context) {
+            val running = instance
+            if (running != null) {
+                running.mainHandler.post {
+                    running.attachOrUpdateOverlays()
+                    running.updateNotificationIfChanged()
+                }
+            } else {
+                startOrUpdate(context)
+            }
+        }
+
+        /** 滑块实时调整透明度等视觉属性时直接更新，避免刷通知 */
+        fun updateHandleAppearanceIfRunning() {
+            val running = instance ?: return
+            running.mainHandler.post { running.updateHandleAppearance() }
         }
 
         fun startOrUpdate(context: Context) {
