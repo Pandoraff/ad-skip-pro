@@ -4,7 +4,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Android 13+ 单色主题图标剪影 -->
+    <!-- Android 13+ 单色主题图标剪影（圣诞帽特别版） -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M58.8,33.5
@@ -17,6 +17,17 @@
                           C30.4,44.2 33.6,43.8 36.8,45.6
                           C38.6,38.8 43.2,35.6 48.0,34.4
                           C51.6,33.5 54.6,29.6 58.8,33.5 Z" />
+    <!-- 歪戴圣诞帽 + 小绒球剪影 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M39.8,38.8
+                          C41.4,26.8 49.4,20.4 58.6,22.4
+                          C65.4,23.9 70.6,26.8 73.2,30.6
+                          C69.2,30.4 66.2,32.2 64.4,35.8
+                          L40.6,39.2 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M68.6,31.4 a4.8,4.6 0 1,0 9.6,0 a4.8,4.6 0 1,0 -9.6,0 Z" />
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M75.5,64.2 L76.6,67.1 L79.5,68.2 L76.6,69.3 L75.5,72.2 L74.4,69.3 L71.5,68.2 L74.4,67.1 Z" />
