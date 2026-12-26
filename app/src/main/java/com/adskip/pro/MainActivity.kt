@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.adskip.pro.service.FloatingBallService
 import com.adskip.pro.service.KeepAliveManager
 import com.adskip.pro.ui.AdSkipProTheme
+import com.adskip.pro.ui.AppUpdateDialog
 import com.adskip.pro.ui.HistoryTab
 import com.adskip.pro.ui.HomeTab
 import com.adskip.pro.ui.LiquidGlassBottomBar
@@ -54,12 +56,16 @@ import com.adskip.pro.ui.MissedAdReportDialog
 import com.adskip.pro.ui.PolicyTab
 import com.adskip.pro.ui.RiceMascotIcon
 import com.adskip.pro.ui.SettingsTab
+import com.adskip.pro.update.AppUpdater
+import com.adskip.pro.update.UpdateCheckResult
+import com.adskip.pro.update.UpdateInfo
 
 class MainActivity : ComponentActivity() {
 
     private var refreshTick by mutableIntStateOf(0)
     private var activeTab by mutableIntStateOf(0)
     private var missedReportToShow by mutableStateOf<PendingMissedReport?>(null)
+    private var updateToShow by mutableStateOf<UpdateInfo?>(null)
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -71,10 +77,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         handleIncomingIntent(intent)
+        AppUpdater.cleanupOldApks(this)
 
         val repo = AdSkipApp.instance.repository
         setContent {
             AdSkipProTheme {
+                LaunchedEffect(Unit) {
+                    if (repo.prefs.shouldRunSilentUpdateCheck()) {
+                        val baseUrl = repo.prefs.updateApiBaseUrl
+                        val res = AppUpdater.checkForUpdate(baseUrl, BuildConfig.VERSION_CODE)
+                        repo.prefs.lastUpdateCheckAt = System.currentTimeMillis()
+                        if (res is UpdateCheckResult.Available &&
+                            res.info.versionCode > repo.prefs.ignoredUpdateVersionCode
+                        ) {
+                            updateToShow = res.info
+                        }
+                    }
+                }
                 val contentLayer = rememberGraphicsLayer()
                 val navItems = remember {
                     listOf(
@@ -161,6 +180,17 @@ class MainActivity : ComponentActivity() {
                             onDismiss = {
                                 missedReportToShow = null
                                 AdSkipApp.pendingMissedReport = null
+                            },
+                        )
+                    }
+
+                    updateToShow?.let { info ->
+                        AppUpdateDialog(
+                            info = info,
+                            onDismiss = { updateToShow = null },
+                            onIgnoreVersion = {
+                                repo.prefs.ignoredUpdateVersionCode = info.versionCode
+                                updateToShow = null
                             },
                         )
                     }

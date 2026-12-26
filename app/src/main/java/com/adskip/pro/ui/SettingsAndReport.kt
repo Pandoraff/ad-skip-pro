@@ -31,6 +31,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -60,6 +61,12 @@ import com.adskip.pro.report.GitHubReportUploader
 import com.adskip.pro.report.ReportKind
 import com.adskip.pro.report.ReportRequest
 import com.adskip.pro.service.KeepAliveManager
+import com.adskip.pro.update.AppUpdater
+import com.adskip.pro.update.DownloadResult
+import com.adskip.pro.update.UpdateCheckResult
+import com.adskip.pro.update.UpdateInfo
+import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
@@ -72,6 +79,8 @@ fun SettingsTab(repo: AppRepository) {
     var keepAlive by remember { mutableStateOf(repo.prefs.keepAliveEnabled) }
     var showModulesDialog by remember { mutableStateOf(false) }
     var showGatewayDialog by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
 
     Column(
         modifier = Modifier
@@ -224,10 +233,30 @@ fun SettingsTab(repo: AppRepository) {
                 icon = Icons.Rounded.AutoAwesome,
                 iconBg = RiceColors.Rose,
                 title = "关于米跳跳",
-                trailingText = "v${BuildConfig.VERSION_NAME}",
-                showChevron = false,
+                trailingText = if (checkingUpdate) "检查中…" else "v${BuildConfig.VERSION_NAME} · 检查更新",
+                showChevron = true,
                 onClick = {
-                    Toast.makeText(context, "米跳跳 v${BuildConfig.VERSION_NAME}", Toast.LENGTH_SHORT).show()
+                    if (checkingUpdate) return@SettingsNavRow
+                    val baseUrl = repo.prefs.updateApiBaseUrl
+                    if (baseUrl.isBlank()) {
+                        Toast.makeText(context, "未配置更新通道（可在「开发者网关」设置）", Toast.LENGTH_SHORT).show()
+                        return@SettingsNavRow
+                    }
+                    checkingUpdate = true
+                    scope.launch {
+                        val res = AppUpdater.checkForUpdate(baseUrl, BuildConfig.VERSION_CODE)
+                        repo.prefs.lastUpdateCheckAt = System.currentTimeMillis()
+                        checkingUpdate = false
+                        when (res) {
+                            is UpdateCheckResult.Available -> availableUpdate = res.info
+                            is UpdateCheckResult.UpToDate -> {
+                                Toast.makeText(context, "已是最新版本 (v${BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
+                            }
+                            is UpdateCheckResult.Error -> {
+                                Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
                 },
             )
         }
@@ -356,6 +385,185 @@ fun SettingsTab(repo: AppRepository) {
             },
         )
     }
+
+    availableUpdate?.let { info ->
+        AppUpdateDialog(
+            info = info,
+            onDismiss = { availableUpdate = null },
+            onIgnoreVersion = {
+                repo.prefs.ignoredUpdateVersionCode = info.versionCode
+                availableUpdate = null
+            },
+        )
+    }
+}
+
+@Composable
+fun AppUpdateDialog(
+    info: UpdateInfo,
+    onDismiss: () -> Unit,
+    onIgnoreVersion: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var downloading by remember { mutableStateOf(false) }
+    var downloadedBytes by remember { mutableStateOf(0L) }
+    var totalBytes by remember { mutableStateOf(info.sizeBytes) }
+    var readyApk by remember { mutableStateOf<File?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val progress = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+    val sizeText = remember(info.sizeBytes) {
+        if (info.sizeBytes > 0L) {
+            String.format(Locale.US, "%.1f MB", info.sizeBytes / (1024f * 1024f))
+        } else {
+            ""
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("发现新版本", fontWeight = FontWeight.Bold)
+                StatusPill(
+                    text = "v${info.versionName}",
+                    containerColor = RiceColors.MintSoft,
+                    contentColor = Color(0xFF065F46),
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (sizeText.isNotEmpty()) {
+                    Text(
+                        "当前 v${BuildConfig.VERSION_NAME} → 新版 v${info.versionName} · $sizeText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    info.changelog.ifBlank { "常规体验优化与问题修复" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                if (downloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "正在下载 %.1f / %.1f MB (%d%%)",
+                                    downloadedBytes / (1024f * 1024f),
+                                    totalBytes / (1024f * 1024f),
+                                    (progress * 100f).toInt(),
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(
+                                "正在下载安装包…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                readyApk?.let {
+                    Text(
+                        if (AppUpdater.canInstallUnknownApps(context)) {
+                            "下载并校验完成，点击「立即安装」覆盖更新。"
+                        } else {
+                            "下载完成，请先允许米跳跳「安装未知应用」权限后再安装。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                errorMsg?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            val apk = readyApk
+            Button(
+                enabled = !downloading,
+                onClick = {
+                    if (apk != null && apk.exists()) {
+                        if (!AppUpdater.canInstallUnknownApps(context)) {
+                            AppUpdater.openInstallPermissionSettings(context)
+                            Toast.makeText(context, "请开启「允许安装未知应用」后返回重试", Toast.LENGTH_LONG).show()
+                        } else {
+                            val ok = AppUpdater.launchInstaller(context, apk)
+                            if (!ok) errorMsg = "无法拉起系统安装器，请检查安装权限"
+                        }
+                        return@Button
+                    }
+                    errorMsg = null
+                    downloading = true
+                    downloadedBytes = 0L
+                    scope.launch {
+                        when (
+                            val res = AppUpdater.downloadAndVerify(context, info) { dl, total ->
+                                downloadedBytes = dl
+                                if (total > 0L) totalBytes = total
+                            }
+                        ) {
+                            is DownloadResult.Success -> {
+                                downloading = false
+                                readyApk = res.apkFile
+                                if (AppUpdater.canInstallUnknownApps(context)) {
+                                    AppUpdater.launchInstaller(context, res.apkFile)
+                                } else {
+                                    Toast.makeText(context, "请先授予「安装未知应用」权限", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            is DownloadResult.Failure -> {
+                                downloading = false
+                                errorMsg = res.message
+                            }
+                        }
+                    }
+                },
+            ) {
+                Text(
+                    when {
+                        downloading -> "下载中…"
+                        apk != null && !AppUpdater.canInstallUnknownApps(context) -> "去授权安装"
+                        apk != null -> "立即安装"
+                        errorMsg != null -> "重试下载"
+                        else -> "立即更新"
+                    },
+                )
+            }
+        },
+        dismissButton = {
+            if (!downloading) {
+                Row {
+                    if (onIgnoreVersion != null) {
+                        TextButton(onClick = onIgnoreVersion) { Text("忽略此版") }
+                    }
+                    TextButton(onClick = onDismiss) { Text("稍后") }
+                }
+            }
+        },
+    )
 }
 
 @Composable
