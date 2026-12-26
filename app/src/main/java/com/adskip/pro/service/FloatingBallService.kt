@@ -740,9 +740,11 @@ class FloatingBallService : Service() {
 
     private fun ensureChannel() {
         val nm = getSystemService(NotificationManager::class.java)
-        // 清理旧渠道与旧常驻通知，强制 OriginOS 等 ROM 刷新为新版米跳跳图标
+        // 清理旧渠道与旧常驻通知，强制 OriginOS 等 ROM 刷新为新版圣诞帽米跳跳图标
         runCatching { nm.cancel(LEGACY_NOTIF_ID) }
+        runCatching { nm.cancel(LEGACY_NOTIF_ID_V2) }
         runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID_V2) }
         val ch = NotificationChannel(
             CHANNEL_ID,
             "米跳跳广告跳过常驻服务",
@@ -777,7 +779,7 @@ class FloatingBallService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notif_rice)
+            .setSmallIcon(R.drawable.ic_notif_rice_xmas)
             .setColor(Color.parseColor("#10B981"))
             .setOnlyAlertOnce(true)
             .setContentTitle(if (prefs.adSkipEnabled) "米跳跳运行中" else "米跳跳已暂停")
@@ -797,8 +799,10 @@ class FloatingBallService : Service() {
     companion object {
         private const val LEGACY_CHANNEL_ID = "ad_skip_pro_fgs"
         private const val LEGACY_NOTIF_ID = 2001
-        private const val CHANNEL_ID = "mitiaotiao_fgs_v2"
-        private const val NOTIF_ID = 2002
+        private const val LEGACY_CHANNEL_ID_V2 = "mitiaotiao_fgs_v2"
+        private const val LEGACY_NOTIF_ID_V2 = 2002
+        private const val CHANNEL_ID = "mitiaotiao_fgs_v3"
+        private const val NOTIF_ID = 2003
         const val ACTION_CAPTURE_MISSED = "com.adskip.pro.ACTION_CAPTURE_MISSED"
 
         @Volatile
