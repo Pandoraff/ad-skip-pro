@@ -83,6 +83,31 @@ class PrefsManager(context: Context) {
     val isReportGatewayReady: Boolean
         get() = effectiveReportGatewayUrl.isNotBlank()
 
+    /** 软件内更新接口根地址（复用网关域名，提取 scheme://host[:port]） */
+    val updateApiBaseUrl: String
+        get() {
+            val raw = effectiveReportGatewayUrl.trim()
+            if (raw.isEmpty()) return ""
+            return runCatching {
+                val u = java.net.URL(raw)
+                val portPart = if (u.port > 0 && u.port != u.defaultPort) ":${u.port}" else ""
+                "${u.protocol}://${u.host}$portPart"
+            }.getOrDefault("")
+        }
+
+    var lastUpdateCheckAt: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, value).apply()
+
+    var ignoredUpdateVersionCode: Int
+        get() = prefs.getInt(KEY_IGNORED_UPDATE_VER, 0)
+        set(value) = prefs.edit().putInt(KEY_IGNORED_UPDATE_VER, value).apply()
+
+    fun shouldRunSilentUpdateCheck(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (updateApiBaseUrl.isBlank()) return false
+        return nowMs - lastUpdateCheckAt >= 24L * 60L * 60L * 1000L
+    }
+
     /** 记录某类自动上报上次触发时间戳，防止同一规则重复刷屏（24 小时去重） */
     fun shouldAutoReport(dedupKey: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         val last = prefs.getLong("auto_rep_$dedupKey", 0L)
@@ -111,6 +136,8 @@ class PrefsManager(context: Context) {
         private const val KEY_AUTO_REPORT_FAIL = "auto_report_action_failure"
         private const val KEY_REPORT_GATEWAY_URL = "report_gateway_url"
         private const val KEY_REPORT_GATEWAY_KEY = "report_gateway_key"
+        private const val KEY_LAST_UPDATE_CHECK = "last_update_check_at"
+        private const val KEY_IGNORED_UPDATE_VER = "ignored_update_version_code"
         private const val KEY_SEED_INIT = "seed_initialized_v1"
     }
 }
