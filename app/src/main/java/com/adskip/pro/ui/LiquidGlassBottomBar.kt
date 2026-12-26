@@ -111,6 +111,7 @@ fun LiquidGlassBottomBar(
             null
         }
     }
+    val snowEngine = remember { BottomBarSnowEngine() }
 
     // 点击切换 Tab 时：弹簧滑行 + 液态拉伸微脉冲
     LaunchedEffect(selectedIndex, isDragging) {
@@ -146,7 +147,7 @@ fun LiquidGlassBottomBar(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.BottomCenter,
     ) {
         Box(
             modifier = Modifier
@@ -211,11 +212,24 @@ fun LiquidGlassBottomBar(
                                     latestOnSelect(hovered)
                                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                 }
+                                // 拖拽滑过底部菜单栏时轻轻震起附近积雪，扬起晶莹雪粉
+                                val barWidthDp = totalW / density.density
+                                snowEngine.disturb(
+                                    centerNorm = (x / totalW).coerceIn(0f, 1f),
+                                    strength = (abs(deltaX) / 14f).coerceIn(0.25f, 1f),
+                                    barWidthDp = barWidthDp,
+                                )
                             }
                         }
 
                         if (!dragged) {
                             val tapped = ((downX - horizontalInsetPx) / tabW).toInt().coerceIn(0, count - 1)
+                            // 点击切换 Tab 时也给落点上方来一点柔和雪花惊起互动
+                            snowEngine.disturb(
+                                centerNorm = (downX / totalW).coerceIn(0f, 1f),
+                                strength = 0.65f,
+                                barWidthDp = totalW / density.density,
+                            )
                             if (tapped != curSelected) {
                                 curSelected = tapped
                                 latestOnSelect(tapped)
@@ -359,6 +373,16 @@ fun LiquidGlassBottomBar(
                 }
             }
         }
+
+        // 圣诞飘雪与底栏顶部积雪叠加层（位于胶囊上方并包裹胶囊肩部，不拦截任何点击/滑动）
+        BottomBarSnowOverlay(
+            engine = snowEngine,
+            barHeight = 64.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .align(Alignment.BottomCenter),
+        )
     }
 }
 
