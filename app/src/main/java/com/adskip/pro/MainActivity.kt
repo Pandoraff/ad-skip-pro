@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adskip.pro.data.PrefsManager
 import com.adskip.pro.service.FloatingBallService
 import com.adskip.pro.service.KeepAliveManager
 import com.adskip.pro.ui.AdSkipProTheme
@@ -66,6 +68,7 @@ class MainActivity : ComponentActivity() {
     private var activeTab by mutableIntStateOf(0)
     private var missedReportToShow by mutableStateOf<PendingMissedReport?>(null)
     private var updateToShow by mutableStateOf<UpdateInfo?>(null)
+    private var themeMode by mutableStateOf(PrefsManager.THEME_SYSTEM)
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -80,8 +83,15 @@ class MainActivity : ComponentActivity() {
         AppUpdater.cleanupOldApks(this)
 
         val repo = AdSkipApp.instance.repository
+        themeMode = repo.prefs.themeMode
         setContent {
-            AdSkipProTheme {
+            val systemDark = isSystemInDarkTheme()
+            val effectiveDark = when (themeMode) {
+                PrefsManager.THEME_LIGHT -> false
+                PrefsManager.THEME_DARK -> true
+                else -> systemDark
+            }
+            AdSkipProTheme(darkTheme = effectiveDark) {
                 LaunchedEffect(Unit) {
                     if (repo.prefs.shouldRunSilentUpdateCheck()) {
                         val baseUrl = repo.prefs.updateApiBaseUrl
@@ -159,7 +169,14 @@ class MainActivity : ComponentActivity() {
                                 )
                                 1 -> PolicyTab(repo = repo)
                                 2 -> HistoryTab(repo = repo)
-                                else -> SettingsTab(repo = repo)
+                                else -> SettingsTab(
+                                    repo = repo,
+                                    themeMode = themeMode,
+                                    onThemeModeChange = { mode ->
+                                        themeMode = mode
+                                        repo.prefs.themeMode = mode
+                                    },
+                                )
                             }
                         }
                     }

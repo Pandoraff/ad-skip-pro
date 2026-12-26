@@ -53,6 +53,11 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean(KEY_KEEP_ALIVE, true)
         set(value) = prefs.edit().putBoolean(KEY_KEEP_ALIVE, value).apply()
 
+    /** 外观主题模式：system（跟随系统）/ light（浅色）/ dark（深色） */
+    var themeMode: String
+        get() = prefs.getString(KEY_THEME_MODE, THEME_SYSTEM) ?: THEME_SYSTEM
+        set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
+
     /**
      * 识别命中但操作失败 / 连续多次重试未生效时，自动无感上报脱敏诊断（同类每日限 1 次）。
      * 仅在已内置或配置了有效网关地址时实际生效。
@@ -133,6 +138,10 @@ class PrefsManager(context: Context) {
         private const val KEY_GENERIC_MODULES = "generic_modules"
         private const val KEY_CUSTOM_KEYWORDS = "custom_keywords"
         private const val KEY_KEEP_ALIVE = "keep_alive"
+        private const val KEY_THEME_MODE = "theme_mode"
+        const val THEME_SYSTEM = "system"
+        const val THEME_LIGHT = "light"
+        const val THEME_DARK = "dark"
         private const val KEY_AUTO_REPORT_FAIL = "auto_report_action_failure"
         private const val KEY_REPORT_GATEWAY_URL = "report_gateway_url"
         private const val KEY_REPORT_GATEWAY_KEY = "report_gateway_key"

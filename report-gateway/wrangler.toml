@@ -5,3 +5,12 @@ compatibility_date = "2026-01-01"
 [vars]
 GITHUB_OWNER = "Pandoraff"
 GITHUB_REPO = "ad-skip-pro"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "adskip-reports-db"
+database_id = "b8ffa8d7-c011-4aa4-86a6-40d28f187eb3"
+
+[[kv_namespaces]]
+binding = "UPDATES_KV"
+id = "0ef6f06c71654fada0574b8901026bf6"
