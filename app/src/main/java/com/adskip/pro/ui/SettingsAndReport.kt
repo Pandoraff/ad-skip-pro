@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material3.AlertDialog
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.adskip.pro.BuildConfig
 import com.adskip.pro.PendingMissedReport
 import com.adskip.pro.data.AppRepository
+import com.adskip.pro.data.PrefsManager
 import com.adskip.pro.data.SubmitOutcome
 import com.adskip.pro.report.Desensitizer
 import com.adskip.pro.report.GitHubReportUploader
@@ -70,7 +72,11 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsTab(repo: AppRepository) {
+fun SettingsTab(
+    repo: AppRepository,
+    themeMode: String = repo.prefs.themeMode,
+    onThemeModeChange: (String) -> Unit = { repo.prefs.themeMode = it },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pendingCount by repo.pendingReportCount.collectAsState()
@@ -89,7 +95,49 @@ fun SettingsTab(repo: AppRepository) {
             .padding(horizontal = 20.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1) 主设置分组卡片（iOS / Soft Bento 风格彩色圆角图标行）
+        // 1) 外观主题卡片（跟随系统 / 浅色 / 深色，点击即刻切换）
+        TonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SoftSquareIcon(
+                        icon = Icons.Rounded.Palette,
+                        backgroundColor = Color(0xFF6366F1),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("外观主题", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            when (themeMode) {
+                                PrefsManager.THEME_LIGHT -> "固定浅色奶米白"
+                                PrefsManager.THEME_DARK -> "固定深色炭黑"
+                                else -> "自动跟随系统切换"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                val themeModes = remember {
+                    listOf(PrefsManager.THEME_SYSTEM, PrefsManager.THEME_LIGHT, PrefsManager.THEME_DARK)
+                }
+                val selectedIdx = themeModes.indexOf(themeMode).takeIf { it >= 0 } ?: 0
+                PillSegmentedControl(
+                    options = listOf("跟随系统", "浅色", "深色"),
+                    selectedIndex = selectedIdx,
+                    onSelect = { idx -> onThemeModeChange(themeModes[idx]) },
+                )
+            }
+        }
+
+        // 2) 主设置分组卡片（iOS / Soft Bento 风格彩色圆角图标行）
         TonalCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp) {
             // 失败自动上报
             Row(

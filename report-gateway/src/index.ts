@@ -10,6 +10,7 @@
 
 export interface Env {
   DB?: D1Database;
+  UPDATES_KV?: KVNamespace;
   REPORT_SECRET?: string;
   ADMIN_KEY?: string;
   GITHUB_OWNER?: string;
@@ -51,9 +52,9 @@ export default {
       return handleLatestRelease(request, env, url.origin);
     }
 
-    // 软件内更新：流式代理最新 Release APK 下载（国内直连，无需跳转浏览器）
+    // 软件内更新：流式代理最新 APK 下载（优先 Cloudflare KV 边缘直连，否则回源 GitHub Release）
     if (request.method === "GET" && url.pathname === "/api/download") {
-      return handleDownloadApk(env, url.searchParams.get("tag") || "");
+      return handleDownloadApk(env, url.searchParams.get("tag") || "", url.searchParams.get("src") || "");
     }
 
     // 管理看板 HTML & JSON 查询（需带 ?key=<ADMIN_KEY 或 REPORT_SECRET>）
@@ -403,74 +404,126 @@ async function fetchReleaseJson(env: Env, tag: string): Promise<any | null> {
 
 async function handleLatestRelease(request: Request, env: Env, origin: string): Promise<Response> {
   const cache = caches.default;
-  const cacheKey = new Request(`${origin}/api/latest`, { method: "GET" });
+  const cacheKey = new Request(`${origin}/api/latest?v=2`, { method: "GET" });
   const cached = await cache.match(cacheKey);
   if (cached) return cached;
 
   try {
-    const rel = await fetchReleaseJson(env, "");
-    if (!rel) {
-      return json({ ok: false, error: "暂无已发布的 GitHub Release" }, 404);
-    }
-
-    const assets: any[] = Array.isArray(rel.assets) ? rel.assets : [];
-    const apkAsset =
-      assets.find((a) => typeof a?.name === "string" && a.name.toLowerCase().endsWith(".apk")) || null;
-    const manifestAsset =
-      assets.find((a) => typeof a?.name === "string" && a.name.toLowerCase() === "version.json") || null;
-
-    let manifestData: any = null;
-    if (manifestAsset && manifestAsset.url) {
-      const mRes = await fetch(manifestAsset.url, {
-        headers: { ...githubApiHeaders(env), Accept: "application/octet-stream" },
-      });
-      if (mRes.ok) {
-        manifestData = await mRes.json().catch(() => null);
+    // 1) 读取 Cloudflare KV 发布的最新元数据（若存在）
+    let kvPayload: any = null;
+    if (env.UPDATES_KV) {
+      const rawMeta = await env.UPDATES_KV.get("latest_meta");
+      if (rawMeta) {
+        const parsed = JSON.parse(rawMeta);
+        if (parsed && Number(parsed.versionCode) > 0) {
+          const tag = String(parsed.tagName || `v${parsed.versionName}`);
+          kvPayload = {
+            ok: true,
+            versionCode: Number(parsed.versionCode),
+            versionName: String(parsed.versionName || tag.replace(/^v/i, "")),
+            tagName: tag,
+            changelog: String(parsed.changelog || "常规体验优化与问题修复").trim(),
+            sizeBytes: Number(parsed.sizeBytes || 0),
+            sha256: String(parsed.sha256 || "").toLowerCase(),
+            publishedAt: String(parsed.publishedAt || ""),
+            downloadUrl: `${origin}/api/download?src=kv&tag=${encodeURIComponent(tag)}`,
+            releaseUrl: String(parsed.releaseUrl || ""),
+          };
+        }
       }
     }
 
-    const tagName = String(rel.tag_name || "");
-    const versionName = String(manifestData?.versionName || tagName.replace(/^v/i, "") || "");
-    const versionCode = Number(manifestData?.versionCode || parseVersionCodeFromTag(tagName));
-    const rawDigest = typeof apkAsset?.digest === "string" ? apkAsset.digest : "";
-    const digestSha256 = rawDigest.toLowerCase().startsWith("sha256:") ? rawDigest.slice(7).trim() : "";
-    const sha256 = String(manifestData?.sha256 || digestSha256 || "").toLowerCase();
-    const sizeBytes = Number(manifestData?.sizeBytes || apkAsset?.size || 0);
-    const changelog = String(manifestData?.changelog || rel.body || "常规体验优化与问题修复").trim();
-    const hasApk = Boolean(apkAsset);
+    // 2) 读取 GitHub Release 最新版本（若存在）
+    let ghPayload: any = null;
+    const rel = await fetchReleaseJson(env, "");
+    if (rel) {
+      const assets: any[] = Array.isArray(rel.assets) ? rel.assets : [];
+      const apkAsset =
+        assets.find((a) => typeof a?.name === "string" && a.name.toLowerCase().endsWith(".apk")) || null;
+      if (apkAsset) {
+        const manifestAsset =
+          assets.find((a) => typeof a?.name === "string" && a.name.toLowerCase() === "version.json") || null;
 
-    const payload = {
-      ok: hasApk,
-      versionCode,
-      versionName,
-      tagName,
-      changelog,
-      sizeBytes,
-      sha256,
-      publishedAt: String(rel.published_at || ""),
-      downloadUrl: hasApk ? `${origin}/api/download?tag=${encodeURIComponent(tagName)}` : "",
-      releaseUrl: String(rel.html_url || ""),
-    };
+        let manifestData: any = null;
+        if (manifestAsset && manifestAsset.url) {
+          const mRes = await fetch(manifestAsset.url, {
+            headers: { ...githubApiHeaders(env), Accept: "application/octet-stream" },
+          });
+          if (mRes.ok) {
+            manifestData = await mRes.json().catch(() => null);
+          }
+        }
 
-    const resp = new Response(JSON.stringify(payload), {
-      status: hasApk ? 200 : 404,
+        const tagName = String(rel.tag_name || "");
+        const versionName = String(manifestData?.versionName || tagName.replace(/^v/i, "") || "");
+        const versionCode = Number(manifestData?.versionCode || parseVersionCodeFromTag(tagName));
+        const rawDigest = typeof apkAsset?.digest === "string" ? apkAsset.digest : "";
+        const digestSha256 = rawDigest.toLowerCase().startsWith("sha256:") ? rawDigest.slice(7).trim() : "";
+        ghPayload = {
+          ok: true,
+          versionCode,
+          versionName,
+          tagName,
+          changelog: String(manifestData?.changelog || rel.body || "常规体验优化与问题修复").trim(),
+          sizeBytes: Number(manifestData?.sizeBytes || apkAsset?.size || 0),
+          sha256: String(manifestData?.sha256 || digestSha256 || "").toLowerCase(),
+          publishedAt: String(rel.published_at || ""),
+          downloadUrl: `${origin}/api/download?tag=${encodeURIComponent(tagName)}`,
+          releaseUrl: String(rel.html_url || ""),
+        };
+      }
+    }
+
+    // 3) 取 versionCode 更高的版本返回
+    let chosen: any = null;
+    if (kvPayload && ghPayload) {
+      chosen = kvPayload.versionCode >= ghPayload.versionCode ? kvPayload : ghPayload;
+    } else {
+      chosen = kvPayload || ghPayload;
+    }
+
+    if (!chosen) {
+      return json({ ok: false, error: "暂无已发布的更新版本" }, 404);
+    }
+
+    const resp = new Response(JSON.stringify(chosen), {
+      status: 200,
       headers: {
         "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "public, max-age=120",
+        "Cache-Control": "public, max-age=30",
         ...corsHeaders(),
       },
     });
-    if (hasApk) {
-      await cache.put(cacheKey, resp.clone());
-    }
+    await cache.put(cacheKey, resp.clone());
     return resp;
   } catch (err: any) {
     return json({ ok: false, error: err?.message || "检查更新失败" }, 502);
   }
 }
 
-async function handleDownloadApk(env: Env, tag: string): Promise<Response> {
+async function handleDownloadApk(env: Env, tag: string, src: string): Promise<Response> {
   try {
+    // 优先尝试 Cloudflare KV 边缘直连分发（国内免跳转、稳定高速）
+    if (env.UPDATES_KV && (src === "kv" || !tag.trim())) {
+      const rawMeta = await env.UPDATES_KV.get("latest_meta");
+      const meta = rawMeta ? JSON.parse(rawMeta) : null;
+      const key = (meta && meta.apkKey) ? String(meta.apkKey) : "latest_apk";
+      const matchTag = !tag.trim() || !meta?.tagName || meta.tagName === tag.trim();
+      if (matchTag) {
+        const apkStream = await env.UPDATES_KV.get(key, { type: "stream" });
+        if (apkStream) {
+          const headers = new Headers();
+          headers.set("Content-Type", "application/vnd.android.package-archive");
+          const safeName = String(meta?.apkFile || "mitiaotiao-latest.apk").replace(/[^a-zA-Z0-9._-]/g, "_");
+          headers.set("Content-Disposition", `attachment; filename="${safeName}"`);
+          if (meta?.sizeBytes) headers.set("Content-Length", String(meta.sizeBytes));
+          headers.set("Cache-Control", "public, max-age=600");
+          return new Response(apkStream, { status: 200, headers });
+        }
+      }
+    }
+
+    // 回源 GitHub Release APK 附件
     const rel = await fetchReleaseJson(env, tag.trim());
     if (!rel) return json({ ok: false, error: "未找到对应版本" }, 404);
     const assets: any[] = Array.isArray(rel.assets) ? rel.assets : [];
